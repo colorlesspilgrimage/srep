@@ -30,6 +30,32 @@ pub struct Env {
     pub config: Config,
 }
 
+/// Postgres runs share one database across test binaries (the CI job runs
+/// `cargo test --workspace` against a single DB), and the fixtures here use
+/// fixed ids that other crates' tests also use. Leave nothing behind, even
+/// when an assertion panics: wipe on drop through a fresh pool on its own
+/// thread and runtime, since the test's runtime is blocked while dropping.
+impl Drop for Env {
+    fn drop(&mut self) {
+        if !is_postgres() {
+            return;
+        }
+        let config = self.config.clone();
+        let _ = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                if let Ok(pool) = connect(&config).await {
+                    wipe(&pool).await;
+                }
+            });
+        })
+        .join();
+    }
+}
+
 pub fn is_postgres() -> bool {
     let url = std::env::var("SREP_DATABASE_URL").unwrap_or_default();
     url.starts_with("postgres://") || url.starts_with("postgresql://")
