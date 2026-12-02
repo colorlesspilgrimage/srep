@@ -347,7 +347,7 @@ fn forecast_view(reply: ForecastReply) -> AnyView {
         <div class="stats-scroll">
             <svg class="stats-forecast" role="img"
                 aria-label=format!("Forecast: {} due over the next {} days", plural(total, "review", "reviews"), days.len())
-                viewBox=format!("0 0 {width} {chart_h}") width=width height=chart_h>
+                viewBox=format!("0 0 {width} {chart_h}") preserveAspectRatio="none" width=width height=chart_h>
                 {bars}
             </svg>
         </div>
