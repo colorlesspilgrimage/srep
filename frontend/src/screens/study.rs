@@ -458,7 +458,7 @@ fn offline_card_view(
                         ().into_any()
                     } else {
                         view! {
-                            <button type="button" on:click=move |_| signals.revealed.set(true)>
+                            <button type="button" class="study-reveal" on:click=move |_| signals.revealed.set(true)>
                                 "Reveal"
                             </button>
                         }
@@ -671,7 +671,7 @@ fn card_view(
                         ().into_any()
                     } else {
                         view! {
-                            <button type="button" on:click=move |_| signals.revealed.set(true)>
+                            <button type="button" class="study-reveal" on:click=move |_| signals.revealed.set(true)>
                                 "Reveal"
                             </button>
                         }
@@ -680,6 +680,7 @@ fn card_view(
                 }}
                 <button
                     type="button"
+                    class="study-quiet"
                     disabled=move || signals.submitting.get() || signals.edit_open.get()
                     on:click=move |_| {
                         let _ = &undo_card;
@@ -690,6 +691,7 @@ fn card_view(
                 </button>
                 <button
                     type="button"
+                    class="study-quiet"
                     disabled=move || signals.submitting.get() || signals.edit_open.get()
                     on:click=move |_| operate_card(
                         suspend_card.clone(),
@@ -703,6 +705,7 @@ fn card_view(
                 <button
                     node_ref=edit_button
                     type="button"
+                    class="study-quiet"
                     disabled=move || signals.submitting.get() || signals.edit_open.get()
                     on:click=move |_| open_edit(edit_card.note_id.clone(), signals)
                 >

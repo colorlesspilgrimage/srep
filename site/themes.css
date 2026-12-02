@@ -1,54 +1,66 @@
-/* Product themes (ported from src/lib/client/tui/themes.css). */
+/*
+ * Product themes. Every colour in app.css comes from these tokens.
+ *
+ * Neutral family: one cool grey ramp per theme (bg < surface < surface-2 < raised).
+ * One accent. Semantic colours (good / warn / bad) are only used for state.
+ * Radius scale: --tui-radius-sm (controls) < --tui-radius (cards) < --tui-radius-lg (study card).
+ */
 
 .tui-theme-xai-dark {
-  --tui-bg: #0c0f14;
-  --tui-fg: #f4f7fb;
-  --tui-dim: #9aa8b8;
+  color-scheme: dark;
+  --tui-bg: #08090c;
+  --tui-fg: #e9ecf1;
+  --tui-dim: #9aa3b2;
   --tui-accent: #2dd4bf;
+  --tui-accent-ink: #03221e;
   --tui-good: #4ade80;
   --tui-warn: #fbbf24;
   --tui-bad: #f87171;
-  --tui-border: #6b7c90;
-  --tui-selection: #1a2330;
-  --tui-surface: #151b24;
-  --tui-surface-2: #1c2430;
-  --tui-border-subtle: rgba(244, 247, 251, 0.1);
-  --tui-border-strong: rgba(244, 247, 251, 0.18);
-  --tui-muted: rgba(244, 247, 251, 0.58);
-  --tui-radius: 0.75rem;
-  --tui-radius-sm: 0.55rem;
-  --tui-wash:
-    radial-gradient(90% 70% at 12% -10%, rgba(45, 212, 191, 0.16), transparent 45%),
-    radial-gradient(80% 60% at 90% 0%, rgba(96, 165, 250, 0.1), transparent 40%);
+  --tui-border: #2b313d;
+  --tui-selection: #141922;
+  --tui-surface: #0e1015;
+  --tui-surface-2: #14171e;
+  --tui-raised: #1b2029;
+  --tui-border-subtle: rgba(233, 236, 241, 0.08);
+  --tui-border-strong: rgba(233, 236, 241, 0.16);
+  --tui-muted: rgba(233, 236, 241, 0.62);
+  --tui-radius: 0.875rem;
+  --tui-radius-sm: 0.5rem;
+  --tui-radius-lg: 1.125rem;
+  --tui-wash: none;
 }
 
 .tui-theme-xai-light {
-  --tui-bg: #f3f6fa;
-  --tui-fg: #0c0f14;
-  --tui-dim: #5b6b7c;
+  color-scheme: light;
+  --tui-bg: #f4f5f7;
+  --tui-fg: #0d1016;
+  --tui-dim: #556070;
   --tui-accent: #0f766e;
+  --tui-accent-ink: #ffffff;
   --tui-good: #15803d;
   --tui-warn: #a16207;
   --tui-bad: #b91c1c;
-  --tui-border: #7a8b9c;
-  --tui-selection: #e4ebf3;
+  --tui-border: #c3cad4;
+  --tui-selection: #e8ecf1;
   --tui-surface: #ffffff;
-  --tui-surface-2: #eef3f8;
-  --tui-border-subtle: rgba(12, 15, 20, 0.1);
-  --tui-border-strong: rgba(12, 15, 20, 0.18);
-  --tui-muted: rgba(12, 15, 20, 0.58);
-  --tui-radius: 0.75rem;
-  --tui-radius-sm: 0.55rem;
-  --tui-wash:
-    radial-gradient(90% 70% at 10% -10%, rgba(15, 118, 110, 0.1), transparent 45%),
-    radial-gradient(70% 50% at 100% 0%, rgba(37, 99, 235, 0.08), transparent 40%);
+  --tui-surface-2: #f0f2f5;
+  --tui-raised: #e6e9ee;
+  --tui-border-subtle: rgba(13, 16, 22, 0.09);
+  --tui-border-strong: rgba(13, 16, 22, 0.18);
+  --tui-muted: rgba(13, 16, 22, 0.62);
+  --tui-radius: 0.875rem;
+  --tui-radius-sm: 0.5rem;
+  --tui-radius-lg: 1.125rem;
+  --tui-wash: none;
 }
 
 .tui-theme-high-contrast {
+  color-scheme: dark;
   --tui-bg: #000000;
   --tui-fg: #ffffff;
   --tui-dim: #e6e6e6;
   --tui-accent: #ffff00;
+  --tui-accent-ink: #000000;
   --tui-good: #00ff00;
   --tui-warn: #ffcc00;
   --tui-bad: #ff5e5e;
@@ -56,10 +68,12 @@
   --tui-selection: #000080;
   --tui-surface: #000000;
   --tui-surface-2: #111111;
+  --tui-raised: #1a1a1a;
   --tui-border-subtle: #ffffff;
   --tui-border-strong: #ffff00;
   --tui-muted: #e6e6e6;
   --tui-radius: 0.5rem;
   --tui-radius-sm: 0.35rem;
+  --tui-radius-lg: 0.5rem;
   --tui-wash: none;
 }
