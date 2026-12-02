@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Leptos UI: working WebAuthn setup (passkey or security key, one-time recovery codes), passkey login, security-key login and recovery-code login. The signed-in shell now redirects guests to `/setup` or `/login`.
+
 ## 2.0.0
 
 - Full stack cutover to Rust (`srep-server`), sqlx migrations, and Leptos WASM UI.

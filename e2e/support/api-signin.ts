@@ -4,10 +4,10 @@ import { addAuthenticator, enableWebAuthn } from './virtual-authenticator';
 /**
  * Sign in through the WebAuthn API ceremony.
  *
- * The v2 /setup UI renders its inputs disabled, so the v1-era UI sign-in
- * (fill Setup token in the page) can never work. This posts to the same
- * setup endpoints the UI would use and completes the passkey ceremony
- * with a virtual authenticator, which sets the session cookie.
+ * A fast shortcut for tests that are not about auth: posts to the same
+ * setup endpoints the /setup screen uses and completes the passkey ceremony
+ * with a virtual authenticator, which sets the session cookie. (The real
+ * screens are exercised in auth-ui.test.ts.)
  */
 export async function signInViaApi(
   page: Page,

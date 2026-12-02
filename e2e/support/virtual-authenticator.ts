@@ -1,6 +1,6 @@
 import type { CDPSession, Page } from '@playwright/test';
 
-export type AuthenticatorKind = 'platform' | 'usb';
+export type AuthenticatorKind = 'platform' | 'usb' | 'usb-uv';
 
 export async function enableWebAuthn(page: Page): Promise<CDPSession> {
   const client = await page.context().newCDPSession(page);
@@ -23,6 +23,16 @@ const OPTIONS = {
     hasResidentKey: false,
     hasUserVerification: false,
     isUserVerified: false,
+    automaticPresenceSimulation: true,
+  },
+  // A FIDO2 security key with a PIN: can satisfy the resident-key and
+  // user-verification requirements of the server's passkey ceremonies.
+  'usb-uv': {
+    protocol: 'ctap2',
+    transport: 'usb',
+    hasResidentKey: true,
+    hasUserVerification: true,
+    isUserVerified: true,
     automaticPresenceSimulation: true,
   },
 } as const;
