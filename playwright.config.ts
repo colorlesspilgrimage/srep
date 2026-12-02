@@ -28,15 +28,8 @@ const nodeEnv = {
 export default defineConfig({
   testDir: 'e2e',
   // v2 Leptos UI is not yet at v1 parity; CI runs the Rust smoke suite only.
-  // auth-ui drives passkey setup/login, which the Postgres auth store does not
-  // support end to end yet (ids are bound as uuid into text columns), so it only
-  // runs against SQLite; Postgres keeps the health smoke test.
   testMatch:
-    rustE2e && process.env.CI
-      ? (process.env.E2E_DATABASE_URL ?? '').startsWith('postgres')
-        ? /health\.test\.ts/
-        : /(health|auth-ui)\.test\.ts/
-      : undefined,
+    rustE2e && process.env.CI ? /(health|auth-ui)\.test\.ts/ : undefined,
   workers: 1,
   fullyParallel: false,
   use: {
