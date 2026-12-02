@@ -105,6 +105,25 @@ where
     decode_json(response).await
 }
 
+/// `DELETE` with the CSRF header and no body.
+pub async fn delete_json_csrf<T: DeserializeOwned>(path: &str) -> Result<T, ApiError> {
+    #[derive(Deserialize)]
+    struct AuthStatus {
+        #[serde(rename = "csrfToken")]
+        csrf_token: String,
+    }
+
+    let status: AuthStatus = get_json("/api/auth/status").await?;
+    let response = fetch(
+        "DELETE",
+        path,
+        &[("x-srep-csrf", status.csrf_token.as_str())],
+        None,
+    )
+    .await?;
+    decode_json(response).await
+}
+
 pub async fn put_json_csrf<T, B>(path: &str, body: &B) -> Result<T, ApiError>
 where
     T: DeserializeOwned,

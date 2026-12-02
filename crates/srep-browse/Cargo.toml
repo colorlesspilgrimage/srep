@@ -17,3 +17,8 @@ srep-domain = { path = "../srep-domain" }
 srep-study = { path = "../srep-study" }
 sqlx.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+tokio.workspace = true
+srep-config = { path = "../srep-config" }
