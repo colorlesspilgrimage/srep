@@ -303,7 +303,10 @@ async fn setup_verify(
     let done = store
         .complete_setup(&cred, &recovery_hashes, &session.row)
         .await
-        .unwrap_or(false);
+        .unwrap_or_else(|e| {
+            tracing::error!(error = %e, "complete_setup failed");
+            false
+        });
     if !done {
         return error_response(StatusCode::FORBIDDEN, "setup_locked");
     }

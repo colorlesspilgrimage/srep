@@ -50,11 +50,16 @@ impl<'a> AuthStore<'a> {
                 .await?;
             Ok(row.map(|r| r.get::<String, _>("value")))
         } else if let Some(pool) = self.postgres {
+            // `value` is jsonb on Postgres: decode as JSON and hand strings back
+            // unquoted so callers see the same text as on SQLite.
             let row = sqlx::query("SELECT value FROM app_settings WHERE key = $1")
                 .bind(key)
                 .fetch_optional(pool)
                 .await?;
-            Ok(row.map(|r| r.get::<String, _>("value")))
+            Ok(row.map(|r| match r.get::<serde_json::Value, _>("value") {
+                serde_json::Value::String(text) => text,
+                other => other.to_string(),
+            }))
         } else {
             Ok(None)
         }
@@ -74,7 +79,7 @@ impl<'a> AuthStore<'a> {
                 "INSERT INTO app_settings (key, value) VALUES ($1, $2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             )
             .bind(key)
-            .bind(value)
+            .bind(serde_json::Value::String(value.to_owned()))
             .execute(pool)
             .await?;
         }
@@ -962,8 +967,9 @@ fn map_credential_sqlite(r: sqlx::sqlite::SqliteRow) -> CredentialRow {
 
 fn map_credential_postgres(r: sqlx::postgres::PgRow) -> CredentialRow {
     let id: Uuid = r.get("id");
-    let transports: String = r.get("transports");
-    let transports: Vec<String> = serde_json::from_str(&transports).unwrap_or_default();
+    // `transports` is jsonb on Postgres.
+    let transports: Vec<String> =
+        serde_json::from_value(r.get::<serde_json::Value, _>("transports")).unwrap_or_default();
     CredentialRow {
         id,
         credential_id: r.get("credential_id"),
@@ -1101,7 +1107,7 @@ async fn insert_credential_tx_postgres(
     conn: &mut sqlx::postgres::PgConnection,
     credential: &CredentialRow,
 ) -> Result<()> {
-    let transports = serde_json::to_string(&credential.transports)?;
+    let transports = serde_json::to_value(&credential.transports)?;
     sqlx::query(
         "INSERT INTO auth_credential (id, credential_id, public_key, sign_count, transports, kind, nickname, created_at, last_used_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
