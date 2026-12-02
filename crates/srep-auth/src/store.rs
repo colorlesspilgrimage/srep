@@ -218,7 +218,7 @@ impl<'a> AuthStore<'a> {
         insert_credential_tx_postgres(&mut tx, credential).await?;
         for row in recovery {
             sqlx::query("INSERT INTO auth_recovery (id, code_hash) VALUES ($1, $2)")
-                .bind(row.id)
+                .bind(row.id.to_string())
                 .bind(&row.code_hash)
                 .execute(&mut *tx)
                 .await?;
@@ -272,7 +272,7 @@ impl<'a> AuthStore<'a> {
                 .await?;
         } else if let Some(pool) = self.postgres {
             sqlx::query("DELETE FROM session WHERE id = $1")
-                .bind(id)
+                .bind(id.to_string())
                 .execute(pool)
                 .await?;
         }
@@ -298,7 +298,7 @@ impl<'a> AuthStore<'a> {
         } else if let Some(pool) = self.postgres {
             sqlx::query("UPDATE session SET last_seen_at = $1 WHERE id = $2")
                 .bind(now_ms)
-                .bind(id)
+                .bind(id.to_string())
                 .execute(pool)
                 .await?;
         }
@@ -380,7 +380,7 @@ impl<'a> AuthStore<'a> {
             let row = sqlx::query(
                 "SELECT id, credential_id, public_key, sign_count, transports, kind, nickname, created_at, last_used_at FROM auth_credential WHERE id = $1",
             )
-            .bind(id)
+            .bind(id.to_string())
             .fetch_optional(pool)
             .await?;
             return Ok(row.map(map_credential_postgres));
@@ -410,7 +410,7 @@ impl<'a> AuthStore<'a> {
         if let Some(pool) = self.postgres {
             let r = sqlx::query("UPDATE auth_credential SET nickname = $1 WHERE id = $2")
                 .bind(nickname)
-                .bind(id)
+                .bind(id.to_string())
                 .execute(pool)
                 .await?;
             return Ok(r.rows_affected() > 0);
@@ -459,7 +459,7 @@ impl<'a> AuthStore<'a> {
         let deleted = sqlx::query(
             "DELETE FROM auth_credential WHERE id = $1 AND (SELECT COUNT(*) FROM auth_credential) > 1 RETURNING id",
         )
-        .bind(id)
+        .bind(id.to_string())
         .fetch_optional(&mut *tx)
         .await?;
         if deleted.is_some() {
@@ -467,7 +467,7 @@ impl<'a> AuthStore<'a> {
             return Ok(DeleteCredentialResult::Deleted);
         }
         let exists = sqlx::query("SELECT id FROM auth_credential WHERE id = $1")
-            .bind(id)
+            .bind(id.to_string())
             .fetch_optional(&mut *tx)
             .await?;
         tx.rollback().await?;
@@ -515,7 +515,7 @@ impl<'a> AuthStore<'a> {
                 )
                 .bind(sign_count)
                 .bind(last_used_at)
-                .bind(id)
+                .bind(id.to_string())
                 .execute(pool)
                 .await?
             } else {
@@ -524,7 +524,7 @@ impl<'a> AuthStore<'a> {
                 )
                 .bind(sign_count)
                 .bind(last_used_at)
-                .bind(id)
+                .bind(id.to_string())
                 .execute(pool)
                 .await?
             };
@@ -622,7 +622,7 @@ impl<'a> AuthStore<'a> {
             return Ok(rows
                 .into_iter()
                 .map(|r| RecoveryRow {
-                    id: r.get("id"),
+                    id: pg_uuid(&r),
                     code_hash: r.get("code_hash"),
                 })
                 .collect());
@@ -646,7 +646,7 @@ impl<'a> AuthStore<'a> {
                 "UPDATE auth_recovery SET used_at = $1 WHERE id = $2 AND used_at IS NULL",
             )
             .bind(now)
-            .bind(id)
+            .bind(id.to_string())
             .execute(pool)
             .await?;
             return Ok(r.rows_affected() > 0);
@@ -671,7 +671,7 @@ impl<'a> AuthStore<'a> {
             sqlx::query(
                 "INSERT INTO api_token (id, token_hash, name, created_at, last_used_at, revoked_at) VALUES ($1, $2, $3, $4, $5, $6)",
             )
-            .bind(row.id)
+            .bind(row.id.to_string())
             .bind(&row.token_hash)
             .bind(&row.name)
             .bind(row.created_at)
@@ -739,7 +739,7 @@ impl<'a> AuthStore<'a> {
             let r =
                 sqlx::query("UPDATE api_token SET name = $1 WHERE id = $2 AND revoked_at IS NULL")
                     .bind(name)
-                    .bind(id)
+                    .bind(id.to_string())
                     .execute(pool)
                     .await?;
             return Ok(r.rows_affected() > 0);
@@ -763,7 +763,7 @@ impl<'a> AuthStore<'a> {
                 "UPDATE api_token SET revoked_at = $1 WHERE id = $2 AND revoked_at IS NULL",
             )
             .bind(now)
-            .bind(id)
+            .bind(id.to_string())
             .execute(pool)
             .await?;
             return Ok(r.rows_affected() > 0);
@@ -781,7 +781,7 @@ impl<'a> AuthStore<'a> {
         } else if let Some(pool) = self.postgres {
             sqlx::query("UPDATE api_token SET last_used_at = $1 WHERE id = $2")
                 .bind(now)
-                .bind(id)
+                .bind(id.to_string())
                 .execute(pool)
                 .await?;
         }
@@ -821,7 +821,7 @@ impl<'a> AuthStore<'a> {
             sqlx::query(
                 "INSERT INTO pairing_code (id, code_hash, name, created_at, expires_at, consumed_at) VALUES ($1, $2, $3, $4, $5, $6)",
             )
-            .bind(row.id)
+            .bind(row.id.to_string())
             .bind(&row.code_hash)
             .bind(&row.name)
             .bind(row.created_at)
@@ -898,7 +898,7 @@ impl<'a> AuthStore<'a> {
                 "UPDATE pairing_code SET consumed_at = $1 WHERE id = $2 AND consumed_at IS NULL",
             )
             .bind(now)
-            .bind(id)
+            .bind(id.to_string())
             .execute(pool)
             .await?;
             return Ok(r.rows_affected() > 0);
@@ -926,6 +926,11 @@ impl<'a> AuthStore<'a> {
     }
 }
 
+/// Ids are `text` columns on both dialects; Postgres decodes them like SQLite does.
+fn pg_uuid(r: &sqlx::postgres::PgRow) -> Uuid {
+    Uuid::parse_str(&r.get::<String, _>("id")).unwrap_or_else(|_| Uuid::new_v4())
+}
+
 fn map_session_sqlite(r: sqlx::sqlite::SqliteRow) -> SessionRow {
     SessionRow {
         id: Uuid::parse_str(&r.get::<String, _>("id")).unwrap_or_else(|_| Uuid::new_v4()),
@@ -939,7 +944,7 @@ fn map_session_sqlite(r: sqlx::sqlite::SqliteRow) -> SessionRow {
 
 fn map_session_postgres(r: sqlx::postgres::PgRow) -> SessionRow {
     SessionRow {
-        id: r.get("id"),
+        id: pg_uuid(&r),
         token_hash: r.get("token_hash"),
         created_at: r.get("created_at"),
         last_seen_at: r.get("last_seen_at"),
@@ -966,7 +971,7 @@ fn map_credential_sqlite(r: sqlx::sqlite::SqliteRow) -> CredentialRow {
 }
 
 fn map_credential_postgres(r: sqlx::postgres::PgRow) -> CredentialRow {
-    let id: Uuid = r.get("id");
+    let id: Uuid = pg_uuid(&r);
     // `transports` is jsonb on Postgres.
     let transports: Vec<String> =
         serde_json::from_value(r.get::<serde_json::Value, _>("transports")).unwrap_or_default();
@@ -1014,7 +1019,7 @@ fn map_api_token_sqlite(r: sqlx::sqlite::SqliteRow) -> ApiTokenRow {
 
 fn map_api_token_postgres(r: sqlx::postgres::PgRow) -> ApiTokenRow {
     ApiTokenRow {
-        id: r.get("id"),
+        id: pg_uuid(&r),
         token_hash: r.get("token_hash"),
         name: r.get("name"),
         created_at: r.get("created_at"),
@@ -1036,7 +1041,7 @@ fn map_pairing_sqlite(r: sqlx::sqlite::SqliteRow) -> PairingCodeRow {
 
 fn map_pairing_postgres(r: sqlx::postgres::PgRow) -> PairingCodeRow {
     PairingCodeRow {
-        id: r.get("id"),
+        id: pg_uuid(&r),
         code_hash: r.get("code_hash"),
         name: r.get("name"),
         created_at: r.get("created_at"),
@@ -1070,7 +1075,7 @@ async fn insert_session_tx_postgres(
     sqlx::query(
         "INSERT INTO session (id, token_hash, created_at, last_seen_at, expires_at, user_agent) VALUES ($1, $2, $3, $4, $5, $6)",
     )
-    .bind(session.id)
+    .bind(session.id.to_string())
     .bind(&session.token_hash)
     .bind(session.created_at)
     .bind(session.last_seen_at)
@@ -1111,7 +1116,7 @@ async fn insert_credential_tx_postgres(
     sqlx::query(
         "INSERT INTO auth_credential (id, credential_id, public_key, sign_count, transports, kind, nickname, created_at, last_used_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
-    .bind(credential.id)
+    .bind(credential.id.to_string())
     .bind(&credential.credential_id)
     .bind(&credential.public_key)
     .bind(credential.sign_count)
