@@ -6,6 +6,12 @@ use crate::{
     themes::{self, ThemeHandle, THEME_IDS},
 };
 
+mod pair_app;
+mod security;
+
+use pair_app::PairAppPane;
+use security::SecurityPane;
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct StudyDaySettings {
@@ -147,6 +153,8 @@ pub fn SettingsScreen() -> impl IntoView {
                     (!text.is_empty()).then(|| view! { <p role="status">{text}</p> })
                 }}
             </div>
+            <SecurityPane />
+            <PairAppPane />
         </section>
     }
 }

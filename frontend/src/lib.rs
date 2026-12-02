@@ -17,30 +17,10 @@ mod webauthn;
 
 pub use themes::ThemeHandle;
 
-use screens::{DecksHome, LoginScreen, SettingsScreen, SetupScreen, StudyScreen};
+use screens::{
+    BrowseScreen, DecksHome, LoginScreen, SettingsScreen, SetupScreen, StatsScreen, StudyScreen,
+};
 use shell::{AppShell, AuthShell};
-
-#[component]
-fn BrowseScreen() -> impl IntoView {
-    view! {
-        <section class="screen-placeholder">
-            <p class="tui-eyebrow">"Browse"</p>
-            <h1 class="screen-title">"Browse"</h1>
-            <p class="tui-dim">"Grid view port in progress for the Rust WASM client."</p>
-        </section>
-    }
-}
-
-#[component]
-fn StatsScreen() -> impl IntoView {
-    view! {
-        <section class="screen-placeholder">
-            <p class="tui-eyebrow">"Stats"</p>
-            <h1 class="screen-title">"Stats"</h1>
-            <p class="tui-dim">"Charts and retention tables arrive with R7."</p>
-        </section>
-    }
-}
 
 #[component]
 fn DecksPage() -> impl IntoView {

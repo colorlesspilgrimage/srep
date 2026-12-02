@@ -18,6 +18,8 @@ tags:
   - name: tokens
   - name: study
   - name: decks
+  - name: browse
+  - name: stats
 paths:
   /api/auth/pairing/exchange:
     post:
@@ -292,6 +294,167 @@ paths:
         '200':
           description: Updated
 
+  /api/browse:
+    get:
+      tags: [browse]
+      summary: Search cards
+      description: |
+        Whitespace-separated tokens, ANDed together (max 500 characters, 8 tokens):
+        `deck:Path::To::Deck` (the deck and its subtree), `tag:name` (case-insensitive),
+        `is:due|new|suspended`, `prop:lapses>3` (`>`, `>=`, `<`, `<=`, `=`; 0 to 1000000),
+        and anything else as free text matched against note fields. Quote a token
+        (`"two words"`) to group it; a token that starts with a quote is always free text.
+        Notes in the trash are excluded.
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+        - name: cursor
+          in: query
+          description: '`nextCursor` from the previous page'
+          schema:
+            type: string
+      responses:
+        '200':
+          description: One page of rows, ordered by card id
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [rows, nextCursor]
+                properties:
+                  rows:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/BrowseRow'
+                  nextCursor:
+                    type: string
+                    nullable: true
+        '400':
+          description: Malformed query (`bad_query`) or cursor
+
+  /api/stats/today:
+    get:
+      tags: [stats]
+      summary: Reviews answered in the current study day
+      responses:
+        '200':
+          description: '`{ today: { reviews, minutes, new, again, hard, good, easy } }`'
+
+  /api/stats/heatmap:
+    get:
+      tags: [stats]
+      summary: Reviews per study day
+      parameters:
+        - name: days
+          in: query
+          schema:
+            type: integer
+            default: 365
+      responses:
+        '200':
+          description: '`{ cells: [{ dayNumber, date, count }] }`, oldest first'
+
+  /api/stats/streak:
+    get:
+      tags: [stats]
+      summary: Consecutive study days
+      responses:
+        '200':
+          description: '`{ streak: { current, longest } }`'
+
+  /api/stats/retention:
+    get:
+      tags: [stats]
+      summary: True retention versus the preset's desired retention
+      parameters:
+        - name: presetId
+          in: query
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: '`{ retention: { desired, estimated, trueRetention, matureReviews, passed } }`'
+
+  /api/stats/forecast:
+    get:
+      tags: [stats]
+      summary: Reviews due per day
+      description: Overdue cards are counted today; new and suspended cards are excluded.
+      parameters:
+        - name: days
+          in: query
+          schema:
+            type: integer
+            default: 30
+      responses:
+        '200':
+          description: '`{ days: [{ date, due }] }`'
+
+  /api/stats/distribution:
+    get:
+      tags: [stats]
+      summary: Cards by state and by interval
+      responses:
+        '200':
+          description: '`{ distribution: { byState, intervalBuckets: [{ label, count }] } }`'
+
+  /api/stats/optimizer/preview:
+    post:
+      tags: [stats]
+      summary: Train FSRS parameters and compare them with the current ones
+      description: |
+        Nothing is saved. Returns both parameter sets with log loss and binned RMSE,
+        and a single-use `previewToken` valid for 15 minutes.
+      parameters:
+        - name: presetId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: '`{ preview: { presetId, reviewCount, minReviews, current, proposed, trainingItems, previewToken, expiresAt } }`'
+        '404':
+          description: Unknown preset
+        '422':
+          description: '`insufficient_reviews` with `reviewCount` and `minReviews` (100)'
+
+  /api/stats/optimizer/apply:
+    post:
+      tags: [stats]
+      summary: Save previewed parameters to the preset
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [presetId, previewToken]
+              properties:
+                presetId:
+                  type: string
+                  format: uuid
+                previewToken:
+                  type: string
+      responses:
+        '200':
+          description: '`{ ok, presetId, rebuildRecommended: true }`. Call POST /api/study/rebuild afterwards.'
+        '404':
+          description: Unknown preset
+        '409':
+          description: '`preview_expired` (also for an unknown or already used token), or `preset_changed` (the preset was edited after the preview)'
+        '422':
+          description: '`insufficient_reviews`'
+
 components:
   securitySchemes:
     bearerAuth:
@@ -332,3 +495,36 @@ components:
         revokedAt:
           type: integer
           nullable: true
+    BrowseRow:
+      type: object
+      required: [cardId, noteId, deckId, deckPath, state, due, lapses, frontText, fields, tags]
+      properties:
+        cardId:
+          type: string
+          format: uuid
+        noteId:
+          type: string
+          format: uuid
+        deckId:
+          type: string
+          format: uuid
+        deckPath:
+          type: string
+        state:
+          type: string
+        due:
+          type: integer
+          description: Epoch milliseconds
+        lapses:
+          type: integer
+        frontText:
+          type: string
+          description: First field with markup stripped, at most 80 characters; safe to render as text
+        fields:
+          type: array
+          items:
+            type: string
+        tags:
+          type: array
+          items:
+            type: string
