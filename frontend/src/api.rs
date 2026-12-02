@@ -14,6 +14,39 @@ pub async fn get_json<T: DeserializeOwned>(path: &str) -> Result<T, ApiError> {
     decode_json(response).await
 }
 
+/// POST without a CSRF token, for the pre-authentication endpoints
+/// (setup, login, recovery login). The server skips origin/CSRF checks until
+/// a session exists, and there is no token to fetch yet.
+pub async fn post_json<T, B>(path: &str, body: &B) -> Result<T, ApiError>
+where
+    T: DeserializeOwned,
+    B: Serialize + ?Sized,
+{
+    let payload = serde_json::to_string(body).map_err(|e| ApiError {
+        status: 0,
+        body: format!("Could not encode request: {e}"),
+    })?;
+    let response = fetch(
+        "POST",
+        path,
+        &[("Content-Type", "application/json")],
+        Some(payload),
+    )
+    .await?;
+    decode_json(response).await
+}
+
+impl ApiError {
+    /// The `error` code from a JSON error body such as `{"error":"setup_locked"}`.
+    pub fn code(&self) -> Option<String> {
+        serde_json::from_str::<serde_json::Value>(&self.body)
+            .ok()?
+            .get("error")?
+            .as_str()
+            .map(str::to_owned)
+    }
+}
+
 pub async fn post_json_csrf<T, B>(path: &str, body: &B) -> Result<T, ApiError>
 where
     T: DeserializeOwned,

@@ -74,8 +74,9 @@ test('guest cannot study without a session', async ({ browser }) => {
     headers: { 'x-forwarded-for': CLIENT_IP },
   });
   expect(shell.status()).toBe(200);
+  // The signed-in shell sends guests to /setup (fresh instance) or /login.
   await guest.goto('/study');
-  await expect(guest.getByText('Could not load study cards.')).toBeVisible();
+  await expect(guest).toHaveURL(/\/(setup|login)$/);
   await guest.close();
 });
 

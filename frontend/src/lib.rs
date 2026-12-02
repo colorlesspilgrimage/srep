@@ -13,6 +13,7 @@ mod shell;
 mod study_controller;
 mod sync;
 mod themes;
+mod webauthn;
 
 pub use themes::ThemeHandle;
 

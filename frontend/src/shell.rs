@@ -2,6 +2,7 @@ use leptos::prelude::*;
 use leptos_router::components::A;
 use leptos_router::hooks::use_location;
 
+use crate::screens::AuthGate;
 use crate::themes::{self, ThemeHandle};
 
 const NAV: [(&str, &str); 5] = [
@@ -13,7 +14,7 @@ const NAV: [(&str, &str); 5] = [
 ];
 
 #[component]
-pub fn AppShell(children: Children) -> impl IntoView {
+pub fn AppShell(children: ChildrenFn) -> impl IntoView {
     let theme = expect_context::<ThemeHandle>();
     let location = use_location();
     let path = move || location.pathname.get();
@@ -75,7 +76,9 @@ pub fn AppShell(children: Children) -> impl IntoView {
                         .collect_view()}
                 </nav>
             </header>
-            <div class="app-main">{children()}</div>
+            <div class="app-main">
+                <AuthGate>{children()}</AuthGate>
+            </div>
             <footer class="app-status">
                 <span class="tui-eyebrow">{mode}</span>
             </footer>
