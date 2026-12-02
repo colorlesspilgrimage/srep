@@ -32,7 +32,7 @@ export SREP_RP_ID=localhost
 ./target/release/srep-server
 ```
 
-The `srep` CLI (`cargo build -p srep-cli`) provides `reset-auth`, `backup`, and `restore`.
+The `srep` CLI (`cargo build -p srep-cli`) provides `reset-auth`, `backup`, and `restore` (SQLite only; see [import-export.md](import-export.md)).
 
 ## TLS
 

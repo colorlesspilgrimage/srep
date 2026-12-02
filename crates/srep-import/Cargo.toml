@@ -7,13 +7,26 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true
+chrono.workspace = true
+csv = "1"
+hex.workspace = true
+regex = "1"
+ruzstd = "0.8"
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 srep-auth = { path = "../srep-auth" }
 srep-config = { path = "../srep-config" }
 srep-db = { path = "../srep-db" }
 srep-domain = { path = "../srep-domain" }
+srep-study = { path = "../srep-study" }
 sqlx.workspace = true
+tempfile = "3"
 tokio = { workspace = true, features = ["fs", "io-util"] }
+tracing.workspace = true
 uuid.workspace = true
 zip.workspace = true
+
+[dev-dependencies]
+tower.workspace = true
+http-body-util = "0.1"

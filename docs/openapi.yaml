@@ -20,6 +20,7 @@ tags:
   - name: decks
   - name: browse
   - name: stats
+  - name: import-export
 paths:
   /api/auth/pairing/exchange:
     post:
@@ -455,6 +456,174 @@ paths:
         '422':
           description: '`insufficient_reviews`'
 
+  /api/import/dry-run:
+    post:
+      tags: [import-export]
+      summary: Preview an import (nothing is written)
+      description: |
+        Upload a file as the raw request body (at most `SREP_IMPORT_MAX_BYTES`).
+        The server detects the format (`native` srep archive, Anki `.apkg`,
+        `csv`, `tsv`) or you can force it with `format`. The import runs inside
+        a transaction that is rolled back, so the report is exact: it already
+        accounts for duplicate notes (matched by GUID, or by first field for
+        CSV), merged decks and reused presets/note types.
+
+        Anki packages: legacy `collection.anki2`/`.anki21` and the newer
+        zstd-compressed `collection.anki21b` are read. Scheduling is converted
+        to FSRS; cards with review history are replayed so `/api/study/verify`
+        stays consistent. JavaScript in templates is removed and custom CSS is
+        dropped (both reported as warnings). SVG/HTML media are skipped.
+
+        CSV/TSV: the first row is a header unless `header=false`. Columns map
+        by header name (case-insensitive field names, `tags`, `guid`, `deck`)
+        or explicitly with `columns`. Every row becomes a note of
+        `noteTypeId` (default Basic); cards are generated from its templates.
+      parameters:
+        - name: format
+          in: query
+          schema: { type: string, enum: [native, apkg, csv, tsv] }
+        - name: deckId
+          in: query
+          description: Target deck for CSV/TSV rows (required unless a `deck` column exists).
+          schema: { type: string, format: uuid }
+        - name: noteTypeId
+          in: query
+          description: Note type for CSV/TSV rows (default Basic).
+          schema: { type: string, format: uuid }
+        - name: header
+          in: query
+          description: Whether the first CSV/TSV row is a header (default true).
+          schema: { type: boolean }
+        - name: columns
+          in: query
+          description: |
+            Comma-separated column mapping for CSV/TSV. Each entry is a field
+            name of the note type, `tags`, `guid`, `deck` or `skip`.
+          schema: { type: string }
+        - name: history
+          in: query
+          description: Import Anki review history (default true).
+          schema: { type: boolean }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+          text/csv:
+            schema: { type: string }
+          text/tab-separated-values:
+            schema: { type: string }
+      responses:
+        '200':
+          description: Import report
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [report]
+                properties:
+                  report:
+                    $ref: '#/components/schemas/ImportReport'
+        '400':
+          description: "`unknown_format`, `empty_file`, `deck_required`, `no_field_columns`, `unknown_column`"
+        '401':
+          description: Not authenticated
+        '404':
+          description: "`deck_not_found` or `note_type_not_found`"
+        '413':
+          description: Upload exceeds `SREP_IMPORT_MAX_BYTES`
+        '422':
+          description: "`invalid_archive`, `invalid_collection`, `unsupported_version`, `invalid_encoding`"
+
+  /api/import/apply:
+    post:
+      tags: [import-export]
+      summary: Apply a previewed import
+      description: |
+        Re-runs the previewed import for real in a single transaction. Tokens
+        are single use and expire after 30 minutes (or when the server
+        restarts). Imports are idempotent: notes already present (same GUID)
+        are skipped.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [importToken]
+              properties:
+                importToken: { type: string }
+      responses:
+        '200':
+          description: Import result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  imported:
+                    $ref: '#/components/schemas/ImportCounts'
+                  skipped:
+                    type: object
+                    properties:
+                      notes: { type: integer }
+                      cards: { type: integer }
+                      reviews: { type: integer }
+                      media: { type: integer }
+                  warnings:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ImportWarning'
+        '400':
+          description: Missing token
+        '401':
+          description: Not authenticated
+        '404':
+          description: Unknown or expired token
+
+  /api/export:
+    get:
+      tags: [import-export]
+      summary: Export the collection
+      description: |
+        `native` is a lossless zip (JSON tables, review history, media) that
+        `/api/import/dry-run` re-imports identically. `apkg` writes a legacy
+        Anki package. `csv`/`tsv`/`text` export live notes only (one row per
+        note, with guid, note type, deck and tags). With `deck_id` only that
+        deck and its subtree are exported. If media files are missing on disk
+        the response carries `X-Srep-Missing-Media: <count>` (native/apkg).
+      parameters:
+        - name: format
+          in: query
+          schema:
+            type: string
+            enum: [native, apkg, csv, tsv, text]
+            default: native
+        - name: deck_id
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: File download
+          content:
+            application/zip:
+              schema: { type: string, format: binary }
+            application/octet-stream:
+              schema: { type: string, format: binary }
+            text/csv:
+              schema: { type: string }
+            text/tab-separated-values:
+              schema: { type: string }
+            text/plain:
+              schema: { type: string }
+        '400':
+          description: "`bad_format` or invalid `deck_id`"
+        '401':
+          description: Not authenticated
+        '404':
+          description: Unknown deck
+
 components:
   securitySchemes:
     bearerAuth:
@@ -528,3 +697,52 @@ components:
           type: array
           items:
             type: string
+    ImportWarning:
+      type: object
+      required: [code, message, count]
+      properties:
+        code:
+          type: string
+          description: Stable identifier, e.g. `javascript_removed`, `custom_css_dropped`, `media_skipped`, `reviews_skipped`.
+        message: { type: string }
+        count: { type: integer }
+    ImportConflict:
+      type: object
+      required: [kind, message, count]
+      properties:
+        kind:
+          type: string
+          description: e.g. `duplicate_notes`, `deck_merged`, `preset_reused`, `note_type_renamed`, `duplicate_rows`.
+        message: { type: string }
+        count: { type: integer }
+    ImportCounts:
+      type: object
+      properties:
+        presets: { type: integer }
+        noteTypes: { type: integer }
+        decks: { type: integer }
+        notes: { type: integer }
+        cards: { type: integer }
+        reviews: { type: integer }
+        media: { type: integer }
+    ImportReport:
+      type: object
+      required: [format, summary, warnings, conflicts, wouldImport, importToken]
+      properties:
+        format:
+          type: string
+          enum: [native, apkg, csv, tsv]
+        summary: { type: string }
+        warnings:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImportWarning'
+        conflicts:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImportConflict'
+        wouldImport:
+          $ref: '#/components/schemas/ImportCounts'
+        importToken:
+          type: string
+          description: Single-use token for `/api/import/apply` (valid 30 minutes).
