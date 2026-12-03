@@ -1189,3 +1189,181 @@ select:focus-visible {
     padding: 1.5rem;
   }
 }
+
+/* ==========================================================================
+   Deck list: counts and screen states (loading, empty, error, overflow)
+   ========================================================================== */
+.deck-tree-item {
+  --deck-indent: 1.25rem;
+  /* Deep trees stop indenting after six levels so names keep their room. */
+  padding-left: calc(1rem + min(var(--depth, 0), 6) * var(--deck-indent));
+}
+
+.deck-name {
+  flex: 1 1 auto;
+}
+
+.deck-counts {
+  flex: none;
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 0.25rem 0.9rem;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.deck-count {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.35rem;
+  min-width: 4.1rem;
+  justify-content: space-between;
+}
+
+.deck-count-label {
+  font-size: 0.75rem;
+  color: var(--tui-muted);
+}
+
+.deck-count-n {
+  font-weight: 600;
+  color: var(--tui-fg);
+}
+
+.deck-count.is-zero .deck-count-n {
+  font-weight: 400;
+  color: var(--tui-muted);
+}
+
+.deck-counts-note {
+  margin: 0 0 0.75rem;
+  font-size: 0.9rem;
+}
+
+/* Loading: placeholder rows with a slow fade, no gradients. */
+.deck-skeleton-row {
+  pointer-events: none;
+}
+
+.deck-skeleton-bar {
+  display: block;
+  height: 0.7rem;
+  border-radius: var(--tui-radius-sm);
+  background: var(--tui-raised);
+  animation: deck-skeleton-fade 1.4s ease-in-out infinite;
+}
+
+.deck-skeleton-name {
+  flex: 0 1 14rem;
+  margin-right: auto;
+}
+
+.deck-skeleton-counts {
+  flex: none;
+  width: 8.5rem;
+}
+
+.deck-skeleton-study {
+  flex: none;
+  width: 4.5rem;
+  height: 2.25rem;
+  border-radius: 999px;
+}
+
+@keyframes deck-skeleton-fade {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+/* Empty and error: one quiet panel, one action. */
+.deck-state {
+  padding: 1.5rem;
+  background: var(--tui-surface);
+  border: 1px solid var(--tui-border-subtle);
+  border-radius: var(--tui-radius);
+}
+
+.deck-state-error {
+  border-color: color-mix(in srgb, var(--tui-bad) 45%, transparent);
+}
+
+.deck-state-title {
+  margin: 0 0 0.4rem;
+  font-size: 1.05rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.deck-state-error .deck-state-title {
+  color: var(--tui-bad);
+}
+
+.deck-state-text {
+  margin: 0 0 1rem;
+  max-width: 38rem;
+  color: var(--tui-muted);
+  overflow-wrap: anywhere;
+}
+
+.deck-state-link {
+  display: inline-block;
+  min-height: 2.5rem;
+  line-height: 2.5rem;
+}
+
+.deck-retry {
+  border-color: var(--tui-accent);
+  color: var(--tui-accent);
+}
+
+/* Small screens: the counts drop under the name so Study never squashes. */
+@media (max-width: 40rem) {
+  .deck-tree-item {
+    --deck-indent: 0.75rem;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "name study" "counts study";
+    align-items: center;
+    column-gap: 0.75rem;
+    row-gap: 0.15rem;
+    padding-right: 0.75rem;
+    min-height: 3.5rem;
+  }
+
+  .deck-name {
+    grid-area: name;
+  }
+
+  .deck-counts {
+    grid-area: counts;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    white-space: normal;
+  }
+
+  .deck-count {
+    min-width: 0;
+    justify-content: flex-start;
+  }
+
+  .deck-study {
+    grid-area: study;
+    min-height: 2.75rem;
+  }
+
+  .deck-skeleton-row {
+    display: flex;
+  }
+
+  .deck-skeleton-counts {
+    display: none;
+  }
+
+  .deck-state {
+    padding: 1.25rem;
+  }
+}
