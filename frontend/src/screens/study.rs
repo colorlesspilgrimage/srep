@@ -1,14 +1,17 @@
 use leptos::{prelude::*, task::spawn_local};
-use leptos_router::hooks::use_query_map;
+use leptos_router::{components::A, hooks::use_query_map};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{HtmlElement, KeyboardEvent};
 
+use super::state::{StateKind, StatePanel};
 use crate::{
     api, offline_pack,
     repository::{model::ConflictRecord, StoredPack},
     sanitize,
-    study_controller::{NextReply, OnlineStudyController, StudyCard, StudyController},
+    study_controller::{
+        back_repeats_front, NextReply, OnlineStudyController, StudyCard, StudyController,
+    },
     sync::{self, SyncStatus},
 };
 
@@ -17,7 +20,42 @@ enum StudyLoad {
     Loading,
     Ready(NextReply),
     Error(String),
+    /// The `deck` query parameter is not a UUID; retrying cannot help.
+    InvalidDeck,
     OfflinePack(StoredPack, usize),
+}
+
+/// Extra context for the "nothing left to study" screen, fetched after the
+/// study queue reports `done`. Failures leave the defaults and the screen
+/// simply shows less.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct DoneInfo {
+    /// `Some(true)` when the library has no active decks at all.
+    no_decks: Option<bool>,
+    /// First upcoming day with reviews scheduled, and how many.
+    next_day: Option<(String, u32)>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DeckListReply {
+    decks: Vec<DeckSummary>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DeckSummary {
+    #[serde(rename = "archivedAt", default)]
+    archived_at: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ForecastReply {
+    days: Vec<ForecastDay>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ForecastDay {
+    date: String,
+    due: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -33,6 +71,7 @@ struct StudySignals {
     conflicts: RwSignal<Vec<ConflictRecord>>,
     status_message: RwSignal<Option<String>>,
     last_next: RwSignal<Option<String>>,
+    done_info: RwSignal<DoneInfo>,
     edit_open: RwSignal<bool>,
     edit_loading: RwSignal<bool>,
     edit_saving: RwSignal<bool>,
@@ -108,6 +147,7 @@ pub fn StudyScreen() -> impl IntoView {
         conflicts: RwSignal::new(Vec::new()),
         status_message: RwSignal::new(None),
         last_next: RwSignal::new(None),
+        done_info: RwSignal::new(DoneInfo::default()),
         edit_open: RwSignal::new(false),
         edit_loading: RwSignal::new(false),
         edit_saving: RwSignal::new(false),
@@ -129,9 +169,7 @@ pub fn StudyScreen() -> impl IntoView {
             if !is_valid_uuid(deck) {
                 signals.revealed.set(false);
                 signals.submitting.set(false);
-                signals
-                    .state
-                    .set(StudyLoad::Error("That deck id is not valid.".to_string()));
+                signals.state.set(StudyLoad::InvalidDeck);
                 return;
             }
         }
@@ -140,6 +178,7 @@ pub fn StudyScreen() -> impl IntoView {
         signals.submitting.set(false);
         signals.commands_open.set(false);
         signals.status_message.set(None);
+        signals.done_info.set(DoneInfo::default());
         signals.state.set(StudyLoad::Loading);
 
         let online = web_sys::window()
@@ -175,8 +214,12 @@ pub fn StudyScreen() -> impl IntoView {
 
                 match controller.next(deck.clone()).await {
                     Ok(reply) => {
+                        let is_done = matches!(reply, NextReply::Done { .. });
                         signals.shown_at.set(js_sys::Date::now());
                         signals.state.set(StudyLoad::Ready(reply));
+                        if is_done {
+                            spawn_local(load_done_info(signals, deck.is_none()));
+                        }
                         spawn_local(async move {
                             let _ = offline_pack::fetch_and_store_pack(deck).await;
                         });
@@ -249,10 +292,20 @@ pub fn StudyScreen() -> impl IntoView {
                 })
             />
             {move || match signals.state.get() {
-                StudyLoad::Loading => view! { <p>"Loading..."</p> }.into_any(),
-                StudyLoad::Error(message) => {
-                    view! { <p role="alert">{message}</p> }.into_any()
+                StudyLoad::Loading => {
+                    view! { <StatePanel kind=StateKind::Loading title="Loading your cards…" /> }
+                        .into_any()
                 }
+                StudyLoad::Error(message) => error_view(message, signals),
+                StudyLoad::InvalidDeck => view! {
+                    <StatePanel kind=StateKind::Error title="Study is unavailable">
+                        <p class="state-body">"That deck id is not valid."</p>
+                        <div class="state-actions">
+                            <A href="/" attr:class="browse-btn btn-primary">"Back to decks"</A>
+                        </div>
+                    </StatePanel>
+                }
+                .into_any(),
                 StudyLoad::Ready(reply) => ready_view(reply, controller, signals, edit_button),
                 StudyLoad::OfflinePack(pack, index) => offline_pack_view(pack, index, signals),
             }}
@@ -263,6 +316,47 @@ pub fn StudyScreen() -> impl IntoView {
             {move || edit_view(signals, edit_dialog, edit_button)}
         </section>
     }
+}
+
+fn error_view(message: String, signals: StudySignals) -> AnyView {
+    view! {
+        <StatePanel kind=StateKind::Error title="Study is unavailable">
+            <p class="state-body">{message}</p>
+            <div class="state-actions">
+                <button
+                    type="button"
+                    class="browse-btn btn-primary"
+                    on:click=move |_| signals.refresh.update(|value| *value = value.wrapping_add(1))
+                >
+                    "Retry"
+                </button>
+                <A href="/" attr:class="browse-btn">"Back to decks"</A>
+            </div>
+        </StatePanel>
+    }
+    .into_any()
+}
+
+/// Fills [`DoneInfo`] after the queue reports `done`. The deck list and the
+/// forecast are library-wide, so a single-deck session only asks nothing.
+async fn load_done_info(signals: StudySignals, whole_library: bool) {
+    if !whole_library {
+        return;
+    }
+    let mut info = DoneInfo::default();
+    if let Ok(reply) = api::get_json::<DeckListReply>("/api/decks").await {
+        info.no_decks = Some(reply.decks.iter().all(|deck| deck.archived_at.is_some()));
+    }
+    if info.no_decks != Some(true) {
+        if let Ok(reply) = api::get_json::<ForecastReply>("/api/stats/forecast?days=30").await {
+            info.next_day = reply
+                .days
+                .into_iter()
+                .find(|day| day.due > 0)
+                .map(|day| (day.date, day.due));
+        }
+    }
+    signals.done_info.set(info);
 }
 
 async fn load_offline_fallback(signals: StudySignals) {
@@ -394,6 +488,9 @@ fn offline_card_view(
 ) -> AnyView {
     let front = sanitize::card_html(&card.front);
     let back = sanitize::card_html(&card.back);
+    let back_has_front = back_repeats_front(&card.front, &card.back);
+    let long_front = is_long_text(&front);
+    let long_back = is_long_text(&back);
     let answering = signals.offline_enabled.get();
     let answered = answering && pack.cards.get(index).is_some_and(|record| record.answered);
 
@@ -431,7 +528,7 @@ fn offline_card_view(
 
     view! {
         <div class="study-card">
-            <div class="study-front" inner_html=front></div>
+            {study_front(front, long_front, back_has_front, signals)}
             {answered.then(|| view! {
                 <p class="offline-card-queued">"Queued for sync"</p>
             })}
@@ -444,7 +541,7 @@ fn offline_card_view(
                         ().into_any()
                     };
                     view! {
-                        <div class="study-back" inner_html=back.clone()></div>
+                        <div class="study-back" class:is-long=long_back inner_html=back.clone()></div>
                         {ratings}
                     }
                     .into_any()
@@ -585,19 +682,16 @@ fn ready_view(
 ) -> AnyView {
     let counts = reply.counts().clone();
     let body = match reply {
-        NextReply::Done { .. } => {
-            let next = signals.last_next.get();
-            view! {
-                <div>
-                    <p>"No cards left."</p>
-                    {next.map(|interval| view! { <p>{format!("Next due in {interval}")}</p> })}
+        NextReply::Done { .. } => done_view(signals),
+        NextReply::Wait { until, .. } => view! {
+            <StatePanel kind=StateKind::Empty title="The next card is not due yet">
+                <p class="state-body">{format!("Available at {}.", format_date(until))}</p>
+                <div class="state-actions">
+                    <A href="/" attr:class="browse-btn">"Back to decks"</A>
                 </div>
-            }
-            .into_any()
+            </StatePanel>
         }
-        NextReply::Wait { until, .. } => {
-            view! { <p>{format!("Available at {}.", format_date(until))}</p> }.into_any()
-        }
+        .into_any(),
         NextReply::Card { card, .. } => card_view(card, controller, signals, edit_button),
     };
 
@@ -612,6 +706,48 @@ fn ready_view(
     .into_any()
 }
 
+fn done_view(signals: StudySignals) -> AnyView {
+    let next = signals.last_next.get();
+    let info = signals.done_info.get();
+    if info.no_decks == Some(true) {
+        return view! {
+            <StatePanel kind=StateKind::Empty title="No decks to study">
+                <p class="state-body">
+                    "The library has no decks yet. Import a package or create a deck from the CLI, then come back to study."
+                </p>
+                <div class="state-actions">
+                    <A href="/" attr:class="browse-btn btn-primary">"Open decks"</A>
+                </div>
+            </StatePanel>
+        }
+        .into_any();
+    }
+    let next_day = match (&next, info.next_day) {
+        (None, Some((date, due))) => Some(format!(
+            "Next reviews: {}, {}.",
+            format_iso_day(&date),
+            if due == 1 {
+                "1 card".to_string()
+            } else {
+                format!("{due} cards")
+            }
+        )),
+        _ => None,
+    };
+    view! {
+        <StatePanel kind=StateKind::Empty title="All caught up">
+            <p class="state-body">"No cards left."</p>
+            {next.map(|interval| view! { <p class="state-body">{format!("Next due in {interval}")}</p> })}
+            {next_day.map(|text| view! { <p class="state-body">{text}</p> })}
+            <div class="state-actions">
+                <A href="/" attr:class="browse-btn btn-primary">"Back to decks"</A>
+                <A href="/browse" attr:class="browse-btn">"Browse cards"</A>
+            </div>
+        </StatePanel>
+    }
+    .into_any()
+}
+
 fn card_view(
     card: StudyCard,
     controller: OnlineStudyController,
@@ -622,6 +758,9 @@ fn card_view(
     // allowlist: BASIC's <hr> and formatting survive; active content does not.
     let front = sanitize::card_html(&card.front);
     let back = sanitize::card_html(&card.back);
+    let back_has_front = back_repeats_front(&card.front, &card.back);
+    let long_front = is_long_text(&front);
+    let long_back = is_long_text(&back);
     let rating_buttons = [1u8, 2, 3, 4]
         .into_iter()
         .map(|rating| {
@@ -653,11 +792,11 @@ fn card_view(
 
     view! {
         <div class="study-card">
-            <div class="study-front" inner_html=front></div>
+            {study_front(front, long_front, back_has_front, signals)}
             {move || {
                 if signals.revealed.get() {
                     view! {
-                        <div class="study-back" inner_html=back.clone()></div>
+                        <div class="study-back" class:is-long=long_back inner_html=back.clone()></div>
                         <div class="study-ratings">{rating_buttons.clone()}</div>
                     }
                     .into_any()
@@ -715,6 +854,21 @@ fn card_view(
         </div>
     }
     .into_any()
+}
+
+/// The question. After Reveal it is dropped when the back side already repeats
+/// it (the built-in `{{Front}}<hr>{{Back}}` template), so the question shows once;
+/// templates whose back omits the front keep it on screen.
+fn study_front(
+    front: String,
+    long: bool,
+    back_has_front: bool,
+    signals: StudySignals,
+) -> impl IntoView {
+    move || {
+        (!(back_has_front && signals.revealed.get()))
+            .then(|| view! { <div class="study-front" class:is-long=long inner_html=front.clone()></div> })
+    }
 }
 
 fn commands_view(controller: OnlineStudyController, signals: StudySignals) -> AnyView {
@@ -1309,6 +1463,48 @@ fn format_date(milliseconds: f64) -> String {
     )
 }
 
+/// `2026-12-04` -> `Dec 4, 2026`. Anything else is returned unchanged.
+fn format_iso_day(iso: &str) -> String {
+    let months = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let mut parts = iso.split('-');
+    let (Some(year), Some(month), Some(day), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return iso.to_string();
+    };
+    let (Ok(month), Ok(day)) = (month.parse::<usize>(), day.parse::<u32>()) else {
+        return iso.to_string();
+    };
+    match months.get(month.wrapping_sub(1)) {
+        Some(name) if year.len() == 4 && (1..=31).contains(&day) => {
+            format!("{name} {day}, {year}")
+        }
+        _ => iso.to_string(),
+    }
+}
+
+/// Long cards (pasted paragraphs, code) read badly centred at headline size;
+/// the stylesheet switches them to left-aligned body text.
+fn is_long_text(html: &str) -> bool {
+    const LONG_CHARS: usize = 220;
+    let mut in_tag = false;
+    let mut count = 0usize;
+    for ch in html.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            _ if !in_tag => count += 1,
+            _ => {}
+        }
+        if count > LONG_CHARS {
+            return true;
+        }
+    }
+    false
+}
+
 fn is_valid_uuid(value: &str) -> bool {
     value.len() == 36
         && value.bytes().enumerate().all(|(index, byte)| {
@@ -1318,4 +1514,33 @@ fn is_valid_uuid(value: &str) -> bool {
                 byte.is_ascii_hexdigit()
             }
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{format_iso_day, is_long_text};
+
+    #[test]
+    fn iso_days_read_as_dates() {
+        assert_eq!(format_iso_day("2026-12-04"), "Dec 4, 2026");
+        assert_eq!(format_iso_day("2027-01-31"), "Jan 31, 2027");
+    }
+
+    #[test]
+    fn malformed_days_are_returned_unchanged() {
+        assert_eq!(format_iso_day("tomorrow"), "tomorrow");
+        assert_eq!(format_iso_day("2026-13-04"), "2026-13-04");
+        assert_eq!(format_iso_day("2026-12-04-01"), "2026-12-04-01");
+        assert_eq!(format_iso_day(""), "");
+    }
+
+    #[test]
+    fn markup_does_not_count_towards_card_length() {
+        assert!(!is_long_text("<b>gato</b>"));
+        assert!(!is_long_text(&format!(
+            "<span class=\"{}\">x</span>",
+            "c".repeat(400)
+        )));
+        assert!(is_long_text(&"word ".repeat(60)));
+    }
 }

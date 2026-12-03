@@ -2,6 +2,7 @@ mod auth;
 mod browse;
 mod decks;
 mod settings;
+mod state;
 mod stats;
 mod study;
 

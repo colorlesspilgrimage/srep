@@ -5,8 +5,9 @@ use leptos::{prelude::*, task::spawn_local};
 use qrcode::{Color, EcLevel, QrCode};
 use serde::Deserialize;
 
-use super::security::format_ms;
+use super::security::{format_ms, message_view};
 use crate::api::{self, ApiError};
+use crate::screens::state::{StateKind, StatePanel};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -255,7 +256,15 @@ pub fn PairAppPane() -> impl IntoView {
             <h3>"Paired apps"</h3>
             {move || {
                 if load_error.get() {
-                    view! { <p class="error" role="alert">"Could not load paired apps."</p> }.into_any()
+                    view! {
+                        <StatePanel kind=StateKind::Error title="Could not load paired apps." flat=true>
+                            <div class="state-actions">
+                                <button type="button" class="browse-btn" on:click=move |_| reload.run(())>
+                                    "Retry"
+                                </button>
+                            </div>
+                        </StatePanel>
+                    }.into_any()
                 } else if !loaded.get() {
                     view! { <p class="tui-dim">"Loading…"</p> }.into_any()
                 } else if tokens.with(Vec::is_empty) {
@@ -274,7 +283,7 @@ pub fn PairAppPane() -> impl IntoView {
             }}
             {move || {
                 let text = message.get();
-                (!text.is_empty()).then(|| view! { <p role="status">{text}</p> })
+                (!text.is_empty()).then(|| message_view(text))
             }}
         </div>
     }

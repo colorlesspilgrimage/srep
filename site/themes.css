@@ -16,7 +16,7 @@
   --tui-good: #4ade80;
   --tui-warn: #fbbf24;
   --tui-bad: #f87171;
-  --tui-border: #2b313d;
+  --tui-border: #606a79;
   --tui-selection: #141922;
   --tui-surface: #0e1015;
   --tui-surface-2: #14171e;
@@ -27,6 +27,10 @@
   --tui-radius: 0.875rem;
   --tui-radius-sm: 0.5rem;
   --tui-radius-lg: 1.125rem;
+  --tui-heat-1: color-mix(in srgb, var(--tui-accent) 50%, var(--tui-surface-2));
+  --tui-heat-2: color-mix(in srgb, var(--tui-accent) 65%, var(--tui-surface-2));
+  --tui-heat-3: color-mix(in srgb, var(--tui-accent) 80%, var(--tui-surface-2));
+  --tui-heat-4: color-mix(in srgb, var(--tui-accent) 100%, var(--tui-surface-2));
   --tui-wash: none;
 }
 
@@ -35,22 +39,26 @@
   --tui-bg: #f4f5f7;
   --tui-fg: #0d1016;
   --tui-dim: #556070;
-  --tui-accent: #0f766e;
+  --tui-accent: #0d6b64;
   --tui-accent-ink: #ffffff;
-  --tui-good: #15803d;
-  --tui-warn: #a16207;
-  --tui-bad: #b91c1c;
-  --tui-border: #c3cad4;
+  --tui-good: #166534;
+  --tui-warn: #854d0e;
+  --tui-bad: #b01919;
+  --tui-border: #788291;
   --tui-selection: #e8ecf1;
   --tui-surface: #ffffff;
   --tui-surface-2: #f0f2f5;
   --tui-raised: #e6e9ee;
-  --tui-border-subtle: rgba(13, 16, 22, 0.09);
+  --tui-border-subtle: rgba(13, 16, 22, 0.13);
   --tui-border-strong: rgba(13, 16, 22, 0.18);
   --tui-muted: rgba(13, 16, 22, 0.62);
   --tui-radius: 0.875rem;
   --tui-radius-sm: 0.5rem;
   --tui-radius-lg: 1.125rem;
+  --tui-heat-1: color-mix(in srgb, var(--tui-accent) 66%, var(--tui-surface-2));
+  --tui-heat-2: color-mix(in srgb, var(--tui-accent) 78%, var(--tui-surface-2));
+  --tui-heat-3: color-mix(in srgb, var(--tui-accent) 89%, var(--tui-surface-2));
+  --tui-heat-4: color-mix(in srgb, var(--tui-accent) 100%, var(--tui-surface-2));
   --tui-wash: none;
 }
 
@@ -63,7 +71,7 @@
   --tui-accent-ink: #000000;
   --tui-good: #00ff00;
   --tui-warn: #ffcc00;
-  --tui-bad: #ff5e5e;
+  --tui-bad: #ff7070;
   --tui-border: #ffffff;
   --tui-selection: #000080;
   --tui-surface: #000000;
@@ -75,5 +83,9 @@
   --tui-radius: 0.5rem;
   --tui-radius-sm: 0.35rem;
   --tui-radius-lg: 0.5rem;
+  --tui-heat-1: color-mix(in srgb, var(--tui-accent) 45%, var(--tui-surface-2));
+  --tui-heat-2: color-mix(in srgb, var(--tui-accent) 65%, var(--tui-surface-2));
+  --tui-heat-3: color-mix(in srgb, var(--tui-accent) 85%, var(--tui-surface-2));
+  --tui-heat-4: color-mix(in srgb, var(--tui-accent) 100%, var(--tui-surface-2));
   --tui-wash: none;
 }

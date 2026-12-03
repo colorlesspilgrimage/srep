@@ -10,6 +10,7 @@ use crate::{
     api::{self, ApiError},
     webauthn::{self, CeremonyError},
 };
+use crate::screens::state::{StateKind, StatePanel};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -564,12 +565,13 @@ pub fn SecurityPane() -> impl IntoView {
             {move || {
                 if load_error.get() {
                     view! {
-                        <p class="error" role="alert">"Could not load credentials."</p>
-                        <div class="cred-actions">
-                            <button type="button" class="browse-btn" on:click=move |_| reload.run(())>
-                                "Try again"
-                            </button>
-                        </div>
+                        <StatePanel kind=StateKind::Error title="Could not load credentials." flat=true>
+                            <div class="state-actions">
+                                <button type="button" class="browse-btn" on:click=move |_| reload.run(())>
+                                    "Retry"
+                                </button>
+                            </div>
+                        </StatePanel>
                     }.into_any()
                 } else if !loaded.get() {
                     view! { <p class="tui-dim">"Loading…"</p> }.into_any()
@@ -598,8 +600,21 @@ pub fn SecurityPane() -> impl IntoView {
             </div>
             {move || {
                 let text = message.get();
-                (!text.is_empty()).then(|| view! { <p role="status">{text}</p> })
+                (!text.is_empty()).then(|| message_view(text))
             }}
         </div>
+    }
+}
+
+/// Outcome line under a pane: failures are alerts, confirmations are status.
+pub(super) fn message_view(text: String) -> AnyView {
+    let failed = text.starts_with("Could not")
+        || text.starts_with("Enter ")
+        || text.starts_with("That ")
+        || text.contains("locked out");
+    if failed {
+        view! { <p class="error" role="alert">{text}</p> }.into_any()
+    } else {
+        view! { <p role="status">{text}</p> }.into_any()
     }
 }
