@@ -103,6 +103,14 @@ fn inside_palette(element: &web_sys::Element) -> bool {
         .is_some()
 }
 
+/// Focus is somewhere inside the palette dialog.
+fn focus_in_palette() -> bool {
+    web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.active_element())
+        .is_some_and(|e| inside_palette(&e))
+}
+
 fn is_mac() -> bool {
     web_sys::window()
         .and_then(|w| w.navigator().platform().ok())
@@ -388,13 +396,20 @@ fn PaletteDialog(handle: PaletteHandle) -> impl IntoView {
                     decks.try_set(state);
                 }
             });
-            // The backdrop may not be visible yet; focus again once it is.
+            // The backdrop may not be visible yet (a hidden element cannot take
+            // focus), so try again once it is. That second try must only
+            // fill a gap: if focus already reached the dialog, the person may
+            // have moved on (Tab to the close button) before the timer fired,
+            // and pulling focus back to the box would undo it.
             if let Some(element) = input.get_untracked() {
                 let _ = element.focus();
             }
             set_timeout(
                 move || {
-                    if let Some(element) = input.get_untracked() {
+                    if handle.open.try_get_untracked() != Some(true) || focus_in_palette() {
+                        return;
+                    }
+                    if let Some(element) = input.try_get_untracked().flatten() {
                         let _ = element.focus();
                     }
                 },
