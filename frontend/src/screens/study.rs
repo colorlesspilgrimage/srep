@@ -79,6 +79,107 @@ struct StudySignals {
     edit_fields: RwSignal<Vec<String>>,
     edit_note_id: RwSignal<Option<String>>,
     commands_open: RwSignal<bool>,
+    /// Bumped by every (re)load of the queue; a load response that finds it
+    /// changed has been superseded and must not touch the screen.
+    load_epoch: StoredValue<Epoch>,
+    /// Bumped when the URL moves the screen to another deck (or offline mode),
+    /// and when the screen unmounts. Answers, edits and other actions started
+    /// in an earlier session must not touch the new one.
+    session_epoch: StoredValue<Epoch>,
+}
+
+impl StudySignals {
+    fn begin_load(&self) -> u64 {
+        self.load_epoch
+            .try_update_value(Epoch::advance)
+            .unwrap_or_default()
+    }
+
+    fn load_is_current(&self, token: u64) -> bool {
+        self.load_epoch
+            .try_with_value(|epoch| epoch.is_current(token))
+            .unwrap_or(false)
+    }
+
+    fn session_token(&self) -> u64 {
+        self.session_epoch
+            .try_with_value(Epoch::current)
+            .unwrap_or_default()
+    }
+
+    fn session_is_current(&self, token: u64) -> bool {
+        self.session_epoch
+            .try_with_value(|epoch| epoch.is_current(token))
+            .unwrap_or(false)
+    }
+
+    /// Forgets everything that belongs to the previous deck: the queue and its
+    /// counts, the revealed side, the pending submit, the edit dialog, the
+    /// commands overlay and the offline-pack bookkeeping. The conflict list is
+    /// library-wide and stays.
+    fn reset_session(&self) {
+        self.session_epoch.update_value(|epoch| {
+            epoch.advance();
+        });
+        self.state.set(StudyLoad::Loading);
+        self.revealed.set(false);
+        self.submitting.set(false);
+        self.shown_at.set(0.0);
+        self.offline_pending.set(0);
+        self.offline_can_cancel.set(false);
+        self.status_message.set(None);
+        self.last_next.set(None);
+        self.done_info.set(DoneInfo::default());
+        self.edit_open.set(false);
+        self.edit_loading.set(false);
+        self.edit_saving.set(false);
+        self.edit_error.set(None);
+        self.edit_fields.set(Vec::new());
+        self.edit_note_id.set(None);
+        self.commands_open.set(false);
+    }
+}
+
+/// Which queue the URL asks for. Two URLs with the same scope show the same
+/// session; a different scope starts a new one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Scope {
+    deck: Option<String>,
+    offline: bool,
+}
+
+impl Scope {
+    fn from_query(deck: Option<String>, offline: Option<&str>) -> Self {
+        Self {
+            deck,
+            offline: offline == Some("1"),
+        }
+    }
+
+    /// True when `self` replaces a different, earlier scope.
+    fn replaces(&self, previous: Option<&Scope>) -> bool {
+        previous.is_some_and(|previous| previous != self)
+    }
+}
+
+/// A counter that tells a response whether it is still wanted: take a token
+/// before the request, compare it afterwards.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Epoch(u64);
+
+impl Epoch {
+    fn current(&self) -> u64 {
+        self.0
+    }
+
+    fn advance(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(1);
+        self.0
+    }
+
+    fn is_current(&self, token: u64) -> bool {
+        self.0 == token
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -155,24 +256,41 @@ pub fn StudyScreen() -> impl IntoView {
         edit_fields: RwSignal::new(Vec::new()),
         edit_note_id: RwSignal::new(None),
         commands_open: RwSignal::new(false),
+        load_epoch: StoredValue::new(Epoch::default()),
+        session_epoch: StoredValue::new(Epoch::default()),
     };
+    // Responses that arrive after the screen is gone are dropped.
+    on_cleanup(move || {
+        signals.session_epoch.try_update_value(Epoch::advance);
+        signals.load_epoch.try_update_value(Epoch::advance);
+    });
     let edit_dialog = NodeRef::<leptos::html::Div>::new();
     let edit_button = NodeRef::<leptos::html::Button>::new();
 
-    Effect::new(move |_| {
+    // Runs on mount, on every refresh and whenever the URL changes (the command
+    // palette moves between decks without leaving this screen). It returns the
+    // scope it loaded so the next run can tell a new deck from a plain reload.
+    Effect::new(move |previous: Option<Scope>| {
         signals.refresh.get();
-        let deck = query.with(|query| query.get("deck"));
-        let offline_enabled = query.with(|query| query.get("offline").as_deref() == Some("1"));
-        signals.offline_enabled.set(offline_enabled);
+        let scope = Scope::from_query(
+            query.with(|query| query.get("deck")),
+            query.with(|query| query.get("offline")).as_deref(),
+        );
+        let load = signals.begin_load();
+        signals.offline_enabled.set(scope.offline);
+        if scope.replaces(previous.as_ref()) {
+            signals.reset_session();
+        }
 
-        if let Some(deck) = deck.as_deref() {
+        if let Some(deck) = scope.deck.as_deref() {
             if !is_valid_uuid(deck) {
                 signals.revealed.set(false);
                 signals.submitting.set(false);
                 signals.state.set(StudyLoad::InvalidDeck);
-                return;
+                return scope;
             }
         }
+        let deck = scope.deck.clone();
 
         signals.revealed.set(false);
         signals.submitting.set(false);
@@ -187,6 +305,9 @@ pub fn StudyScreen() -> impl IntoView {
 
         spawn_local(async move {
             sync::refresh_conflicts(signals.conflicts).await;
+            if !signals.load_is_current(load) {
+                return;
+            }
 
             if online {
                 // Design §5: upload existing offline work before issuing a new
@@ -196,6 +317,9 @@ pub fn StudyScreen() -> impl IntoView {
                 // hint — it can read true while the network is down).
                 let report = sync::drain_outbox_fail_fast().await;
                 sync::refresh_conflicts(signals.conflicts).await;
+                if !signals.load_is_current(load) {
+                    return;
+                }
                 match &report.status {
                     SyncStatus::Failed { reason } => {
                         // Do not return here: next() retains its existing error
@@ -212,24 +336,38 @@ pub fn StudyScreen() -> impl IntoView {
                     SyncStatus::Drained | SyncStatus::Empty => {}
                 }
 
-                match controller.next(deck.clone()).await {
+                let reply = controller.next(deck.clone()).await;
+                // A reply for the deck we have since left must not overwrite
+                // the new deck's state (or its error, or its offline fallback).
+                if !signals.load_is_current(load) {
+                    return;
+                }
+                match reply {
                     Ok(reply) => {
                         let is_done = matches!(reply, NextReply::Done { .. });
                         signals.shown_at.set(js_sys::Date::now());
                         signals.state.set(StudyLoad::Ready(reply));
                         if is_done {
-                            spawn_local(load_done_info(signals, deck.is_none()));
+                            spawn_local(load_done_info(signals, load, deck.is_none()));
                         }
                         spawn_local(async move {
-                            let _ = offline_pack::fetch_and_store_pack(deck).await;
+                            // The stored pack is the one offline mode shows
+                            // next, so a pack for a deck we left must not
+                            // replace the new deck's.
+                            let _ = offline_pack::fetch_and_store_pack(deck, move || {
+                                signals.load_is_current(load)
+                            })
+                            .await;
                         });
                     }
-                    Err(_) => load_offline_fallback(signals).await,
+                    Err(_) => load_offline_fallback(signals, load).await,
                 }
             } else {
-                load_offline_fallback(signals).await;
+                load_offline_fallback(signals, load).await;
             }
         });
+
+        scope
     });
 
     Effect::new(move |_| {
@@ -339,7 +477,7 @@ fn error_view(message: String, signals: StudySignals) -> AnyView {
 
 /// Fills [`DoneInfo`] after the queue reports `done`. The deck list and the
 /// forecast are library-wide, so a single-deck session only asks nothing.
-async fn load_done_info(signals: StudySignals, whole_library: bool) {
+async fn load_done_info(signals: StudySignals, load: u64, whole_library: bool) {
     if !whole_library {
         return;
     }
@@ -356,17 +494,26 @@ async fn load_done_info(signals: StudySignals, whole_library: bool) {
                 .map(|day| (day.date, day.due));
         }
     }
-    signals.done_info.set(info);
+    if signals.load_is_current(load) {
+        signals.done_info.set(info);
+    }
 }
 
-async fn load_offline_fallback(signals: StudySignals) {
-    match offline_pack::load_latest_pack().await {
+async fn load_offline_fallback(signals: StudySignals, load: u64) {
+    let loaded = offline_pack::load_latest_pack().await;
+    if !signals.load_is_current(load) {
+        return;
+    }
+    match loaded {
         Ok(Some(pack)) => {
             let answering = signals.offline_enabled.get_untracked();
             let index = if answering {
                 let (pending, can_cancel) = offline_pack::pending_answer_state(&pack.pack.pack_id)
                     .await
                     .unwrap_or((0, false));
+                if !signals.load_is_current(load) {
+                    return;
+                }
                 signals.offline_pending.set(pending);
                 signals.offline_can_cancel.set(can_cancel);
                 pack.cards
@@ -597,14 +744,20 @@ fn submit_offline_answer(
         return;
     }
     signals.submitting.set(true);
+    let session = signals.session_token();
     let elapsed_ms = (js_sys::Date::now() - signals.shown_at.get_untracked())
         .max(0.0)
         .round() as u64;
 
     spawn_local(async move {
-        match offline_pack::queue_offline_answer(&pack.pack.pack_id, &card, rating, elapsed_ms)
-            .await
-        {
+        let queued =
+            offline_pack::queue_offline_answer(&pack.pack.pack_id, &card, rating, elapsed_ms).await;
+        if !signals.session_is_current(session) {
+            // The answer is in the outbox for its own pack and will sync; the
+            // screen now belongs to another deck.
+            return;
+        }
+        match queued {
             Ok(_) => {
                 let mut updated = pack.clone();
                 if let Some(record) = updated.cards.get_mut(index) {
@@ -637,12 +790,20 @@ fn cancel_offline_answer(pack: StoredPack, signals: StudySignals) {
     }
     signals.submitting.set(true);
     signals.status_message.set(None);
+    let session = signals.session_token();
     spawn_local(async move {
-        match offline_pack::cancel_latest_answer(&pack.pack.pack_id).await {
+        let cancelled = offline_pack::cancel_latest_answer(&pack.pack.pack_id).await;
+        if !signals.session_is_current(session) {
+            return;
+        }
+        match cancelled {
             Ok(Some(record)) => {
                 let (pending, can_cancel) = offline_pack::pending_answer_state(&pack.pack.pack_id)
                     .await
                     .unwrap_or((0, false));
+                if !signals.session_is_current(session) {
+                    return;
+                }
                 signals.offline_pending.set(pending);
                 signals.offline_can_cancel.set(can_cancel);
                 let mut updated = pack.clone();
@@ -1164,16 +1325,19 @@ fn submit_answer(
     }
     signals.submitting.set(true);
     signals.last_next.set(Some(preview_interval(&card, rating)));
+    let session = signals.session_token();
     let elapsed_ms = (js_sys::Date::now() - signals.shown_at.get_untracked())
         .max(0.0)
         .round() as u64;
 
     spawn_local(async move {
-        if controller
+        let answered = controller
             .answer(&card.id, rating, card.reps, elapsed_ms)
-            .await
-            .is_err()
-        {
+            .await;
+        if !signals.session_is_current(session) {
+            return;
+        }
+        if answered.is_err() {
             signals.submitting.set(false);
             signals.last_next.set(None);
             signals
@@ -1192,8 +1356,13 @@ fn undo_answer(controller: OnlineStudyController, signals: StudySignals) {
     }
     signals.submitting.set(true);
     signals.status_message.set(None);
+    let session = signals.session_token();
     spawn_local(async move {
-        match controller.undo().await {
+        let undone = controller.undo().await;
+        if !signals.session_is_current(session) {
+            return;
+        }
+        match undone {
             Ok(()) => {
                 signals.last_next.set(None);
                 signals.submitting.set(false);
@@ -1225,11 +1394,15 @@ fn operate_card(
         return;
     }
     signals.submitting.set(true);
+    let session = signals.session_token();
     spawn_local(async move {
         let result = match operation {
             CardOperation::Suspend => controller.suspend(&card.id).await,
             CardOperation::Bury => controller.bury(&card.id).await,
         };
+        if !signals.session_is_current(session) {
+            return;
+        }
         if result.is_err() {
             signals.submitting.set(false);
             signals
@@ -1252,9 +1425,14 @@ fn open_edit(note_id: String, signals: StudySignals) {
     signals.edit_error.set(None);
     signals.edit_fields.set(Vec::new());
     signals.edit_note_id.set(Some(note_id.clone()));
+    let session = signals.session_token();
 
     spawn_local(async move {
-        match api::get_json::<NoteReply>(&format!("/api/notes/{note_id}")).await {
+        let loaded = api::get_json::<NoteReply>(&format!("/api/notes/{note_id}")).await;
+        if !signals.session_is_current(session) {
+            return;
+        }
+        match loaded {
             Ok(reply) => {
                 signals.edit_fields.set(reply.note.fields);
                 signals.edit_loading.set(false);
@@ -1281,10 +1459,16 @@ fn save_edit(signals: StudySignals, edit_button: NodeRef<leptos::html::Button>) 
     let request = UpdateNoteRequest {
         fields: signals.edit_fields.get_untracked(),
     };
+    let session = signals.session_token();
 
     spawn_local(async move {
-        match api::patch_json_csrf::<NoteReply, _>(&format!("/api/notes/{note_id}"), &request).await
-        {
+        let saved =
+            api::patch_json_csrf::<NoteReply, _>(&format!("/api/notes/{note_id}"), &request).await;
+        if !signals.session_is_current(session) {
+            // Saved, but the dialog and the queue it belonged to are gone.
+            return;
+        }
+        match saved {
             Ok(_) => {
                 close_edit(signals, edit_button);
                 signals.status_message.set(Some("Note saved.".to_string()));
@@ -1518,7 +1702,65 @@ fn is_valid_uuid(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_iso_day, is_long_text};
+    use super::{format_iso_day, is_long_text, Epoch, Scope};
+
+    const DECK_A: &str = "11111111-1111-4111-8111-111111111111";
+    const DECK_B: &str = "22222222-2222-4222-8222-222222222222";
+
+    fn scope(deck: Option<&str>, offline: Option<&str>) -> Scope {
+        Scope::from_query(deck.map(str::to_owned), offline)
+    }
+
+    #[test]
+    fn first_scope_is_not_a_replacement() {
+        assert!(!scope(Some(DECK_A), None).replaces(None));
+    }
+
+    #[test]
+    fn same_scope_is_a_reload_not_a_new_session() {
+        let a = scope(Some(DECK_A), None);
+        assert!(!scope(Some(DECK_A), None).replaces(Some(&a)));
+        // Only `offline=1` turns offline answering on.
+        assert!(!scope(Some(DECK_A), Some("0")).replaces(Some(&a)));
+        assert!(!scope(Some(DECK_A), Some("yes")).replaces(Some(&a)));
+    }
+
+    #[test]
+    fn another_deck_or_no_deck_starts_a_new_session() {
+        let a = scope(Some(DECK_A), None);
+        assert!(scope(Some(DECK_B), None).replaces(Some(&a)));
+        assert!(scope(None, None).replaces(Some(&a)));
+        assert!(scope(Some(DECK_A), None).replaces(Some(&scope(None, None))));
+    }
+
+    #[test]
+    fn toggling_offline_answering_starts_a_new_session() {
+        let online = scope(Some(DECK_A), None);
+        let offline = scope(Some(DECK_A), Some("1"));
+        assert!(offline.offline);
+        assert!(offline.replaces(Some(&online)));
+        assert!(online.replaces(Some(&offline)));
+    }
+
+    #[test]
+    fn a_superseded_token_is_stale() {
+        let mut epoch = Epoch::default();
+        let first = epoch.advance();
+        assert!(epoch.is_current(first));
+        let second = epoch.advance();
+        assert!(!epoch.is_current(first), "late response for the old deck");
+        assert!(epoch.is_current(second));
+        assert_eq!(epoch.current(), second);
+    }
+
+    #[test]
+    fn tokens_stay_distinct_across_wraparound() {
+        let mut epoch = Epoch(u64::MAX);
+        let before = epoch.current();
+        let after = epoch.advance();
+        assert_ne!(before, after);
+        assert!(!epoch.is_current(before));
+    }
 
     #[test]
     fn iso_days_read_as_dates() {

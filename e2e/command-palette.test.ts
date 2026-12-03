@@ -358,6 +358,92 @@ test.describe.serial('command palette', () => {
     await expect(palette()).toHaveCount(0);
   });
 
+  test('Study: choosing another deck switches in place, without a page load', async () => {
+    const alpha = await createDeck(page, 'Soft Alpha');
+    const bravo = await createDeck(page, 'Soft Bravo');
+    await addNote(page, alpha, 'alfa-front', 'alfa-back');
+    await addNote(page, bravo, 'bravo-front', 'bravo-back');
+    await page.goto(`/study?deck=${alpha}`);
+    await expect(page.locator('.study-card')).toContainText('alfa-front');
+    // State from the first deck that must not survive the switch.
+    await page.keyboard.press('Space');
+    await expect(page.locator('.study-back')).toContainText('alfa-back');
+    await page.evaluate(() => {
+      (window as unknown as { __softNav: number }).__softNav = 1;
+    });
+
+    // Ctrl+K belongs to the study commands here; the topbar button (or Cmd+K)
+    // opens the palette.
+    await trigger().click();
+    await box().fill('soft bravo');
+    await option(/^Study deck: Soft Bravo/).click();
+
+    await expect(page).toHaveURL(new RegExp(`/study\\?deck=${bravo}$`));
+    await expect(page.locator('.study-card')).toContainText('bravo-front');
+    await expect(page.locator('.study-card')).not.toContainText('alfa-front');
+    // The new card starts on its question side.
+    await expect(page.locator('.study-back')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Reveal' })).toBeVisible();
+    expect(
+      await page.evaluate(() => (window as unknown as { __softNav?: number }).__softNav),
+    ).toBe(1);
+
+    // And back again, through the keyboard.
+    await page.keyboard.press('Meta+k');
+    await expect(palette()).toBeVisible();
+    await box().fill('soft alpha');
+    await expect(option(/^Study deck: Soft Alpha/)).toHaveAttribute('aria-selected', 'true');
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(new RegExp(`/study\\?deck=${alpha}$`));
+    await expect(page.locator('.study-card')).toContainText('alfa-front');
+    await expect(page.locator('.study-card')).not.toContainText('bravo-front');
+    expect(
+      await page.evaluate(() => (window as unknown as { __softNav?: number }).__softNav),
+    ).toBe(1);
+  });
+
+  test('Study: a slow reply for the deck you left does not replace the new deck', async () => {
+    const slow = await createDeck(page, 'Race Slow');
+    const quick = await createDeck(page, 'Race Quick');
+    await addNote(page, slow, 'slow-front', 'slow-back');
+    await addNote(page, quick, 'quick-front', 'quick-back');
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const slowQueue = new RegExp(`/api/study/next\\?deckId=${slow}`);
+    await page.route(slowQueue, async (route) => {
+      await gate;
+      await route.continue();
+    });
+
+    await page.goto(`/study?deck=${slow}`);
+    await expect(page.getByText('Loading your cards…')).toBeVisible();
+    await page.evaluate(() => {
+      (window as unknown as { __softNav: number }).__softNav = 1;
+    });
+
+    await trigger().click();
+    await box().fill('race quick');
+    await option(/^Study deck: Race Quick/).click();
+    await expect(page).toHaveURL(new RegExp(`/study\\?deck=${quick}$`));
+    await expect(page.locator('.study-card')).toContainText('quick-front');
+
+    // Let the old deck's queue answer now, after the new one is on screen.
+    const late = page.waitForResponse((response) => slowQueue.test(response.url()));
+    release();
+    await late;
+    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 250)));
+    await expect(page.locator('.study-card')).toContainText('quick-front');
+    await expect(page.locator('.study-card')).not.toContainText('slow-front');
+    await expect(page).toHaveURL(new RegExp(`/study\\?deck=${quick}$`));
+    expect(
+      await page.evaluate(() => (window as unknown as { __softNav?: number }).__softNav),
+    ).toBe(1);
+    await page.unroute(slowQueue);
+  });
+
   test('respects prefers-reduced-motion', async () => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await home();

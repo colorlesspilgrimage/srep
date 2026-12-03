@@ -101,7 +101,14 @@ pub fn study_card_from_payload(payload: &Value) -> Result<StudyCard, PackError> 
     })
 }
 
-pub async fn fetch_and_store_pack(deck: Option<String>) -> Result<String, PackError> {
+/// Downloads the offline pack for `deck` (or the whole library) and stores it,
+/// unless `wanted` has turned false by then. The study screen uses that so a
+/// slow pack for a deck the user has already left cannot replace the stored
+/// pack of the deck they moved to.
+pub async fn fetch_and_store_pack(
+    deck: Option<String>,
+    wanted: impl Fn() -> bool,
+) -> Result<String, PackError> {
     let mut path = "/api/study/offline-pack?limit=50".to_string();
     if let Some(deck) = deck {
         path.push_str("&deckId=");
@@ -114,9 +121,16 @@ pub async fn fetch_and_store_pack(deck: Option<String>) -> Result<String, PackEr
     let client_now_ms = js_sys::Date::now() as i64;
     let pack = response.into_pack_data(client_now_ms)?;
     let pack_id = pack.pack_id.clone();
+    if !wanted() {
+        return Ok(pack_id);
+    }
     let (repository, _) = ClientRepository::open()
         .await
         .map_err(|error| PackError::RepositoryUnavailable(error.to_string()))?;
+    if !wanted() {
+        repository.close();
+        return Ok(pack_id);
+    }
     let stored = repository.store_pack(pack).await;
     // Close our connection: a lingering connection blocks IndexedDB deletion
     // (the E2E suite wipes the database between tests) and holds the version
