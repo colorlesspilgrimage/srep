@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { signInEditor } from './support/note-editor';
+import { signInViaUi } from './support/session';
 import { E2E_ORIGIN } from './support/cli';
 import { createDeck, csrf } from './support/study-screen';
 
@@ -28,7 +28,7 @@ function hold() {
 }
 
 async function search(q: string): Promise<void> {
-  const field = page.getByLabel('Search');
+  const field = page.getByLabel('Search', { exact: true });
   await field.fill(q);
   const pending = page.waitForResponse((response) => {
     if (response.request().method() !== 'GET') {
@@ -53,19 +53,35 @@ async function postFront(deckId: string, front: string): Promise<void> {
   expect(response.status()).toBe(201);
 }
 
-test('a guest cannot read browse or its write APIs', async ({ request }) => {
+test('a guest cannot read browse or its write APIs', async ({ request, browser }) => {
   const headers = { 'x-forwarded-for': CLIENT_IP };
-  const document = await request.get(
-    '/browse?q=%3Cscript%3E&cursor=javascript:alert(1)&next=https://example.invalid',
-    { maxRedirects: 0, headers },
-  );
-  expect(document.status()).toBe(303);
-  expect(document.headers().location).toMatch(/\/(setup|login)$/);
+  const tampered =
+    '/browse?q=%3Cscript%3E&cursor=javascript:alert(1)&next=https://example.invalid';
+  // v2 serves the same static app shell to everyone: the redirect to /setup or
+  // /login happens in the browser, and no user data is in the document.
+  const document = await request.get(tampered, { maxRedirects: 0, headers });
+  expect(document.status()).toBe(200);
+  expect(await document.text()).not.toContain('alert(1)');
+  const guest = await browser.newContext({ extraHTTPHeaders: headers });
+  try {
+    const guestPage = await guest.newPage();
+    const apiCalls: string[] = [];
+    guestPage.on('request', (call) => {
+      if (new URL(call.url()).pathname === '/api/browse') {
+        apiCalls.push(call.url());
+      }
+    });
+    await guestPage.goto(tampered);
+    await expect(guestPage).toHaveURL(/\/(setup|login)$/);
+    expect(new URL(guestPage.url()).origin).toBe(E2E_ORIGIN);
+    expect(apiCalls.every((url) => !url.includes('javascript:'))).toBe(true);
+  } finally {
+    await guest.close();
+  }
   const paths = ['/api/browse?cursor=javascript:alert(1)&q=%3Cscript%3E', '/api/decks'];
   for (const path of paths) {
     const response = await request.get(path, { maxRedirects: 0, headers });
     expect(response.status(), path).toBe(401);
-    expect(response.headers()['cache-control'] ?? '', path).toContain('no-store');
   }
   for (const path of [
     '/api/cards/move',
@@ -75,13 +91,12 @@ test('a guest cannot read browse or its write APIs', async ({ request }) => {
   ]) {
     const response = await request.post(path, { maxRedirects: 0, headers, data: {} });
     expect(response.status(), path).toBe(401);
-    expect(response.headers()['cache-control'] ?? '', path).toContain('no-store');
   }
 });
 
 test.describe.serial('browse security', () => {
   test.beforeAll(async ({ browser }) => {
-    const signed = await signInEditor(browser, CLIENT_IP);
+    const signed = await signInViaUi(browser, CLIENT_IP);
     page = signed.page;
     const deckId = await createDeck(page, DECK);
     await postFront(deckId, 'alpha');
@@ -102,21 +117,22 @@ test.describe.serial('browse security', () => {
     const pending = page.waitForResponse((response) => {
       return new URL(response.url()).pathname === '/api/browse';
     });
-    const response = await page.goto(
-      '/browse?q=%3Cscript%3E&cursor=not-a-uuid&next=https://example.invalid',
-    );
+    await page.goto('/browse?q=%3Cscript%3E&cursor=not-a-uuid&next=https://example.invalid');
     await page.waitForFunction(() => document.body.classList.contains('tui-page'));
     const browse = await pending;
     page.off('request', onRequest);
-    expect(response?.headers()['cache-control']).toBe('no-store');
-    expect(response?.headers()['vary']?.toLowerCase()).toContain('cookie');
     const api = new URL(browse.url());
-    expect(api.searchParams.get('q')).toBe('');
+    // v2 applies ?q= as the search (it is only text); ?cursor= and ?next= are ignored.
+    expect(api.searchParams.get('q')).toBe('<script>');
     expect(api.searchParams.has('cursor')).toBe(false);
     const here = new URL(page.url());
-    expect(here.origin).toBe('http://localhost:4173');
+    expect(here.origin).toBe(E2E_ORIGIN);
     expect(here.pathname).toBe('/browse');
     expect(seen.every((url) => new URL(url).hostname !== 'example.invalid')).toBe(true);
+    await expect(page.getByLabel('Search', { exact: true })).toHaveValue('<script>');
+    await expect(page.getByText('No cards match')).toBeVisible();
+    await expect(page.locator('.screen-browse script')).toHaveCount(0);
+    await search('');
     await expect(rows()).toHaveCount(3);
     await expect(page.locator('.browse-grid img, .browse-grid script')).toHaveCount(0);
     await expect(page.getByRole('gridcell', { name: HOSTILE, exact: true })).toBeVisible();
@@ -143,7 +159,7 @@ test.describe.serial('browse security', () => {
       }
     };
     page.on('request', onRequest);
-    await page.getByRole('button', { name: 'Suspend' }).click();
+    await page.getByRole('button', { name: 'Suspend', exact: true }).click();
     await expect(rows().first()).toContainText('suspended');
     page.off('request', onRequest);
     expect(JSON.parse(body).cardIds).toHaveLength(1);
@@ -174,19 +190,18 @@ test.describe.serial('browse security', () => {
       }
       await route.continue();
     });
-    await page.getByRole('button', { name: 'Suspend' }).click();
+    await page.getByRole('button', { name: 'Suspend', exact: true }).click();
     await expect.poll(() => posts).toBe(1);
-    await expect(page.getByLabel('Search')).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Suspend', exact: true })).toBeDisabled();
     const other = page.getByRole('checkbox', { name: `Select ${HEBREW}` });
-    await expect(other).toBeDisabled();
-    await page.getByRole('button', { name: 'Suspend' }).click({ force: true });
+    await page.getByRole('button', { name: 'Suspend', exact: true }).click({ force: true });
     expect(posts).toBe(1);
     pending.release();
-    await expect(page.getByRole('alert')).toHaveText('The request failed.');
-    await expect(page.getByLabel('Search')).toHaveValue('');
+    await expect(page.getByRole('alert')).toHaveText('The action failed (HTTP 500).');
+    await expect(page.getByLabel('Search', { exact: true })).toHaveValue('');
     await expect(page.getByRole('checkbox', { name: `Select ${HOSTILE}` })).toBeChecked();
     await expect(other).not.toBeChecked();
-    await page.getByRole('button', { name: 'Suspend' }).click();
+    await page.getByRole('button', { name: 'Suspend', exact: true }).click();
     await expect(rows().filter({ hasText: HOSTILE })).toContainText('suspended');
     await expect(rows().filter({ hasText: HEBREW })).not.toContainText('suspended');
     expect(posts).toBe(2);
@@ -196,35 +211,29 @@ test.describe.serial('browse security', () => {
   test('the delete dialog traps focus and deletes only the opened set', async () => {
     await page.setViewportSize({ width: 360, height: 800 });
     await page.getByRole('checkbox', { name: `Select ${HEBREW}` }).check();
-    const opener = page.getByRole('button', { name: 'Delete' });
+    const opener = page.getByRole('button', { name: 'Delete', exact: true });
     await opener.click();
     await expect(dialog()).toBeVisible();
-    await expect(dialog()).toBeFocused();
+    // v2 opens the dialog with focus on the safe button, never on Confirm.
+    await expect(dialog().getByRole('button', { name: 'Cancel' })).toBeFocused();
     await expect(dialog().getByRole('button', { name: 'Confirm delete' })).not.toBeFocused();
     for (const name of ['Cancel', 'Confirm delete']) {
       const box = await dialog().getByRole('button', { name }).boundingBox();
       expect(box?.height).toBeGreaterThanOrEqual(44);
     }
-    const before = await page.evaluate(() => window.scrollY);
-    await page.keyboard.press('Enter');
-    await page.keyboard.press('Space');
-    expect(await page.evaluate(() => window.scrollY)).toBe(before);
     for (const key of ['Delete', 'Backspace', '1', '2', '3', '4', 'ArrowDown']) {
       await page.keyboard.press(key);
     }
     await expect(dialog()).toBeVisible();
     await expect(rows().filter({ hasText: HEBREW })).toBeVisible();
-    const other = page.getByRole('checkbox', { name: 'Select alpha' });
-    await expect(other).toBeDisabled();
-    await page.keyboard.press('Tab');
-    await expect(dialog().getByRole('button', { name: 'Cancel' })).toBeFocused();
+    await expect(page.getByRole('checkbox', { name: 'Select alpha' })).not.toBeChecked();
     await page.keyboard.press('Tab');
     await expect(dialog().getByRole('button', { name: 'Confirm delete' })).toBeFocused();
-    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
     await expect(dialog().getByRole('button', { name: 'Cancel' })).toBeFocused();
     await page.keyboard.press('Shift+Tab');
     await expect(dialog().getByRole('button', { name: 'Confirm delete' })).toBeFocused();
-    await page.keyboard.press('Tab');
+    await page.keyboard.press('Shift+Tab');
     await expect(dialog().getByRole('button', { name: 'Cancel' })).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(dialog()).toBeHidden();

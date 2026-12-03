@@ -1,7 +1,8 @@
 use axum::{
-    extract::State,
-    http::{header, StatusCode},
-    response::IntoResponse,
+    extract::{Request, State},
+    http::{header, HeaderValue, StatusCode},
+    middleware::Next,
+    response::{IntoResponse, Response},
     routing::get,
     Json, Router,
 };
@@ -35,8 +36,42 @@ pub fn build_app(state: AppState) -> Router {
             state.clone(),
             auth_layer,
         ))
+        .layer(axum::middleware::from_fn(security_headers))
         .layer(ServiceBuilder::new().layer(TraceLayer::new_for_http()))
         .with_state(state)
+}
+
+/// Content-Security-Policy for the app shell and every API response. Scripts and
+/// workers come from this origin only; `wasm-unsafe-eval` lets the Leptos bundle
+/// instantiate WebAssembly (it does not allow `eval`), and inline `style`
+/// attributes are allowed because the UI sets custom properties with them.
+/// Card images may come from any HTTPS host (the sanitizer allows them).
+const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; \
+    script-src 'self' 'wasm-unsafe-eval'; \
+    style-src 'self'; style-src-attr 'unsafe-inline'; \
+    img-src 'self' data: blob: https:; \
+    connect-src 'self'; \
+    object-src 'none'; \
+    base-uri 'self'; \
+    form-action 'self'; \
+    frame-ancestors 'none'";
+
+/// Baseline browser hardening on every response. A handler that already set one
+/// of these headers (the media route sets its own stricter policy) keeps it.
+async fn security_headers(req: Request, next: Next) -> Response {
+    let mut response = next.run(req).await;
+    let headers = response.headers_mut();
+    for (name, value) in [
+        (header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::X_FRAME_OPTIONS, "DENY"),
+        (header::REFERRER_POLICY, "no-referrer"),
+    ] {
+        if !headers.contains_key(&name) {
+            headers.insert(name, HeaderValue::from_static(value));
+        }
+    }
+    response
 }
 
 #[cfg(test)]

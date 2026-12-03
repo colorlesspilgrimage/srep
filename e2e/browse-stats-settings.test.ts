@@ -40,7 +40,7 @@ function dataRows() {
 }
 
 async function search(q: string): Promise<void> {
-  const field = page.getByLabel('Search');
+  const field = page.getByLabel('Search', { exact: true });
   await field.fill(q);
   const pending = page.waitForResponse((response) => {
     const url = new URL(response.url());

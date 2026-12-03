@@ -1,3 +1,4 @@
+import { E2E_ORIGIN } from './cli';
 import { expect, type Page } from '@playwright/test';
 import { addAuthenticator, enableWebAuthn } from './virtual-authenticator';
 
@@ -20,7 +21,7 @@ export async function signInViaApi(
   await page.goto('/');
 
   const authHeaders = {
-    origin: 'http://localhost:4173',
+    origin: E2E_ORIGIN,
     'content-type': 'application/json',
   };
   const optionsResponse = await page.request.post('/api/auth/setup/options', {

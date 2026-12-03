@@ -66,41 +66,59 @@ async function getPack(page: Page, packId: string): Promise<any> {
   );
 }
 
-async function rawIdb(page: Page, fnBody: string): Promise<void> {
-  await page.evaluate((body) => {
+type RawMutation =
+  | { kind: 'dropCardId'; seq: number }
+  | { kind: 'corruptPackHash'; packId: string };
+
+// Mutates the closed repository database behind the app's back. The app is served
+// with a CSP that forbids eval, so the mutation is picked by name instead of
+// being passed in as source text.
+async function rawIdb(page: Page, mutation: RawMutation): Promise<void> {
+  await page.evaluate((m) => {
     return new Promise<boolean>((resolve, reject) => {
       const req = indexedDB.open('srep-client', 1);
 
       req.onsuccess = () => {
         const db = req.result;
         const tx = db.transaction(['outbox', 'packs', 'pack_cards'], 'readwrite');
-        const fn = new Function('tx', 'db', body);
-
-        try {
-          fn(tx, db);
-        } catch (e) {
-          reject(e);
-          return;
-        }
-
         tx.oncomplete = () => {
           db.close();
           resolve(true);
         };
         tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+
+        try {
+          if (m.kind === 'dropCardId') {
+            const store = tx.objectStore('outbox');
+            store.getAll().onsuccess = (e) => {
+              const recs = (e.target as IDBRequest).result as any[];
+              const r = recs.find((x) => x.seq === m.seq);
+              delete r.cardId;
+              store.put(r);
+            };
+          } else {
+            const store = tx.objectStore('packs');
+            store.getAll().onsuccess = (e) => {
+              const packs = (e.target as IDBRequest).result as any[];
+              const p = packs.find((x) => x.packId === m.packId);
+              p.payloadHash = '0'.repeat(64);
+              store.put(p);
+            };
+          }
+        } catch (e) {
+          reject(e);
+        }
       };
 
       req.onerror = () => reject(req.error);
     });
-  }, fnBody);
+  }, mutation);
 }
 
 async function quarantineMiddleOutboxRecord(page: Page): Promise<void> {
   await page.evaluate(() => (window as any).__srepR12.close());
-  await rawIdb(
-    page,
-    "tx.objectStore('outbox').getAll().onsuccess = (e) => { const recs = e.target.result; const r = recs.find(x => x.seq === 2); delete r.cardId; tx.objectStore('outbox').put(r); };",
-  );
+  await rawIdb(page, { kind: 'dropCardId', seq: 2 });
 }
 
 test.describe.serial('R12 durable IndexedDB repository', () => {
@@ -297,10 +315,7 @@ test.describe.serial('R12 durable IndexedDB repository', () => {
     await queue(page, 'pack-b', 'card-0', 4);
 
     await page.evaluate(() => (window as any).__srepR12.close());
-    await rawIdb(
-      page,
-      "tx.objectStore('packs').getAll().onsuccess = (e) => { const packs = e.target.result; const p = packs.find(x => x.packId === 'pack-b'); p.payloadHash = '0'.repeat(64); tx.objectStore('packs').put(p); };",
-    );
+    await rawIdb(page, { kind: 'corruptPackHash', packId: 'pack-b' });
 
     const reopenedReport = await openRepo(page);
     expect(reopenedReport.recovery.discardedPackIds).toContain('pack-b');

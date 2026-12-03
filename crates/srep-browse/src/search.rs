@@ -247,7 +247,7 @@ pub async fn search_browse(
     let has_more = rows.len() > limit;
     rows.truncate(limit);
     let note_ids: Vec<String> = rows.iter().map(|r| r.note_id.clone()).collect();
-    let mut tags = load_tags(pool, &note_ids).await?;
+    let tags = load_tags(pool, &note_ids).await?;
     let next_cursor = has_more
         .then(|| rows.last().map(|r| r.card_id.clone()))
         .flatten();
@@ -255,7 +255,8 @@ pub async fn search_browse(
         .into_iter()
         .map(|r| BrowseRow {
             front_text: front_text(&r.fields),
-            tags: tags.remove(&r.note_id).unwrap_or_default(),
+            // A note's cards share its tags, so clone rather than take them.
+            tags: tags.get(&r.note_id).cloned().unwrap_or_default(),
             card_id: r.card_id,
             note_id: r.note_id,
             deck_id: r.deck_id,

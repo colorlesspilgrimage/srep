@@ -781,12 +781,13 @@ impl<'a> DomainStore<'a> {
                 let Some(row) = row else {
                     return Ok(None);
                 };
-                let fields: String = row.try_get("fields")?;
+                // `fields` is jsonb on Postgres: sqlx cannot decode it into a String.
+                let fields: serde_json::Value = row.try_get("fields")?;
                 Ok(Some(NoteRow {
                     id: row.try_get("id")?,
                     note_type_id: row.try_get("note_type_id")?,
                     guid: row.try_get("guid")?,
-                    fields: serde_json::from_str(&fields)?,
+                    fields: serde_json::from_value(fields)?,
                     created_at: row.try_get("created_at")?,
                     updated_at: row.try_get("updated_at")?,
                     checksum: row.try_get("checksum")?,
@@ -817,7 +818,7 @@ impl<'a> DomainStore<'a> {
             .await?
             .rows_affected(),
             DbPool::Postgres(p) => sqlx::query(
-                "UPDATE note SET fields = $1, checksum = $2, updated_at = $3 \
+                "UPDATE note SET fields = $1::jsonb, checksum = $2, updated_at = $3 \
                      WHERE id = $4 AND deleted_at IS NULL",
             )
             .bind(&fields)

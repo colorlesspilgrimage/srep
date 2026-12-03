@@ -1,6 +1,6 @@
 import { test, expect, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { signInViaApi } from './support/api-signin';
-import { resetAuthViaCli } from './support/cli';
+import { E2E_ORIGIN, resetAuthViaCli } from './support/cli';
 import {
   addNote,
   createDeck,
@@ -187,7 +187,7 @@ async function expectNoServerMismatches(page: Page): Promise<void> {
   const token = await csrfToken(page);
   const response = await page.request.post('/api/study/verify', {
     headers: {
-      origin: 'http://localhost:4173',
+      origin: E2E_ORIGIN,
       'x-srep-csrf': token,
       'content-type': 'application/json',
     },
@@ -531,8 +531,12 @@ test.describe.serial('R16 reconnect + conflict recovery', () => {
 
       // The appended review applied with a new operation id: two reviews
       // total, and the parked conflict is gone, not silently dropped.
-      expect((await reviewsToday(pageB)) - baselineReviews).toBe(2);
-      expect(await pendingOutbox(pageB)).toEqual([]);
+      // The conflict row is removed before the new operation is drained, so
+      // wait for the server to apply it rather than reading the count at once.
+      await expect
+        .poll(async () => (await reviewsToday(pageB)) - baselineReviews, { timeout: 15_000 })
+        .toBe(2);
+      await expect.poll(async () => (await pendingOutbox(pageB)).length).toBe(0);
       await expectNoServerMismatches(pageB);
     } finally {
       await contextB.setOffline(false);

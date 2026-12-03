@@ -186,7 +186,8 @@ pub fn row_to_media_pg(row: &PgRow) -> Result<MediaRow> {
         id: row.try_get("id")?,
         sha256: row.try_get("sha256")?,
         mime: row.try_get("mime")?,
-        size: row.try_get("size")?,
+        // media.size is a 32-bit integer column on Postgres: sqlx will not decode it as i64.
+        size: i64::from(row.try_get::<i32, _>("size")?),
         original_name: row.try_get("original_name")?,
     })
 }

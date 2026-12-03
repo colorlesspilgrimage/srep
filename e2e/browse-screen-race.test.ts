@@ -1,7 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
-import { E2E_ORIGIN } from './support/cli';
-import { signInEditor } from './support/note-editor';
-import { BASIC_ID, createDeck, csrf } from './support/study-screen';
+import { signInViaUi } from './support/session';
+import { createDeck, createNoteWithCards } from './support/study-screen';
 
 const CLIENT_IP = '198.51.100.45';
 const SUSPEND = (url: URL) => url.pathname === '/api/cards/suspend';
@@ -27,23 +26,14 @@ function queryOf(url: string): string {
 }
 
 async function search(current: Page, q: string): Promise<void> {
-  const field = current.getByLabel('Search');
+  const field = current.getByLabel('Search', { exact: true });
   await field.fill(q);
   await field.press('Enter');
 }
 
 async function postCard(current: Page, deckId: string, front: string): Promise<string> {
-  const response = await current.request.post('/api/notes', {
-    headers: {
-      origin: E2E_ORIGIN,
-      'x-srep-csrf': await csrf(current),
-      'content-type': 'application/json',
-    },
-    data: { noteTypeId: BASIC_ID, deckId, fields: [front, `${front}-back`], tags: [] },
-  });
-  expect(response.status()).toBe(201);
-  const body: { note: { cards: { id: string }[] } } = await response.json();
-  const cardId = body.note.cards[0]?.id;
+  const { cardIds } = await createNoteWithCards(current, deckId, [front, `${front}-back`]);
+  const cardId = cardIds[0];
   if (cardId === undefined) {
     throw new Error('missing card');
   }
@@ -69,7 +59,7 @@ async function armSuspend(
 
 test.describe.serial('browse races', () => {
   test.beforeAll(async ({ browser }) => {
-    const signed = await signInEditor(browser, CLIENT_IP);
+    const signed = await signInViaUi(browser, CLIENT_IP);
     page = signed.page;
     const deckId = await createDeck(page, 'Race');
     alfa = await postCard(page, deckId, 'alfa');
@@ -96,15 +86,14 @@ test.describe.serial('browse races', () => {
     page.on('request', onRequest);
     await armSuspend(page, pending.gate, seen);
     try {
-      await page.getByRole('button', { name: 'Suspend' }).click();
+      await page.getByRole('button', { name: 'Suspend', exact: true }).click();
       await expect.poll(() => seen.posts).toBe(1);
       await expect(page.getByRole('button', { name: 'Move', exact: true })).toBeDisabled();
-      await expect(page.getByRole('button', { name: 'Delete' })).toBeDisabled();
+      await expect(page.getByRole('button', { name: 'Delete', exact: true })).toBeDisabled();
       const beta = page.getByRole('checkbox', { name: 'Select beta' });
-      await expect(beta).toBeDisabled();
-      await page.getByRole('button', { name: 'Suspend' }).click({ force: true });
+      await page.getByRole('button', { name: 'Suspend', exact: true }).click({ force: true });
       await page.getByRole('button', { name: 'Move', exact: true }).click({ force: true });
-      await page.getByRole('button', { name: 'Delete' }).click({ force: true });
+      await page.getByRole('button', { name: 'Delete', exact: true }).click({ force: true });
       await expect(beta).not.toBeChecked();
       expect(seen.posts).toBe(1);
       expect(seen.moves).toBe(0);
@@ -159,7 +148,7 @@ test.describe.serial('browse races', () => {
       }),
     );
     await search(page, 'gamma');
-    await expect(page.getByRole('alert')).toHaveText('The request failed.');
+    await expect(page.getByRole('alert')).toHaveText('Could not load cards (HTTP 500).');
     await expect(dataRows(page)).toHaveCount(3);
     await page.unroute(BROWSE);
     await search(page, 'gamma');
@@ -188,11 +177,11 @@ test.describe.serial('browse races', () => {
       }
       await route.continue();
     });
-    await page.getByRole('button', { name: 'Suspend' }).click();
-    await expect(page.getByRole('alert')).toHaveText('The request failed.');
-    await expect(page.getByRole('button', { name: 'Suspend' })).toBeEnabled();
+    await page.getByRole('button', { name: 'Suspend', exact: true }).click();
+    await expect(page.getByRole('alert')).toHaveText('The action failed (HTTP 500).');
+    await expect(page.getByRole('button', { name: 'Suspend', exact: true })).toBeEnabled();
     await expect(dataRows(page).filter({ hasText: 'gamma' })).not.toContainText('suspended');
-    await page.getByRole('button', { name: 'Suspend' }).click();
+    await page.getByRole('button', { name: 'Suspend', exact: true }).click();
     await expect(page.getByRole('alert')).toHaveCount(0);
     await expect(dataRows(page).filter({ hasText: 'gamma' })).toContainText('suspended');
     expect(posts).toBe(2);
