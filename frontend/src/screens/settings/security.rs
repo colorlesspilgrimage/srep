@@ -53,6 +53,43 @@ pub(super) fn format_ms(ms: i64) -> String {
     iso.chars().take(16).collect::<String>().replace('T', " ")
 }
 
+/// How long one read of the credential list or the recovery-code count may
+/// take. Short on purpose: both are tiny, and the person is looking at a
+/// "checking" line until the answer or the error arrives.
+const READ_TIMEOUT_MS: u32 = 10_000;
+
+/// The recovery-codes status line: `unused` is the last known count, `failed`
+/// says the latest check ended without an answer.
+fn recovery_status_text(unused: Option<u32>, failed: bool) -> String {
+    match unused {
+        None if failed => "Could not check the recovery codes.".to_string(),
+        None => "Checking recovery codes…".to_string(),
+        Some(0) => "No unused recovery codes. Create a new set before you need one.".to_string(),
+        Some(1) => "1 unused recovery code left.".to_string(),
+        Some(n) => format!("{n} unused recovery codes."),
+    }
+}
+
+/// A read that got no answer at all (status 0: dropped, aborted or timed out)
+/// says nothing about the server's state, so it is worth one more try; an
+/// HTTP error is an answer and is shown as it is.
+fn worth_retrying(error: &ApiError, tries_so_far: u32) -> bool {
+    error.status == 0 && tries_so_far < 1
+}
+
+/// The number of unused recovery codes. Never waits forever: each attempt is
+/// bounded by [`READ_TIMEOUT_MS`] and a lost one is repeated once.
+async fn fetch_unused_count() -> Result<u32, ApiError> {
+    let mut tries = 0;
+    loop {
+        match api::get_json_within::<RecoveryReply>("/api/auth/recovery", READ_TIMEOUT_MS).await {
+            Ok(reply) => return Ok(reply.unused_count),
+            Err(error) if worth_retrying(&error, tries) => tries += 1,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 fn kind_label(kind: &str) -> &'static str {
     match kind {
         "security_key" => "Security key",
@@ -390,13 +427,7 @@ fn RecoveryCodes(
     view! {
         <h3>"Recovery codes"</h3>
         <p role="status" aria-label="Recovery codes">
-            {move || match unused.get() {
-                None if check_failed.get() => "Could not check the recovery codes.".to_string(),
-                None => "Checking recovery codes…".to_string(),
-                Some(0) => "No unused recovery codes. Create a new set before you need one.".to_string(),
-                Some(1) => "1 unused recovery code left.".to_string(),
-                Some(n) => format!("{n} unused recovery codes."),
-            }}
+            {move || recovery_status_text(unused.get(), check_failed.get())}
         </p>
         {move || {
             (unused.get().is_none() && check_failed.get()).then(|| view! {
@@ -511,7 +542,9 @@ pub fn SecurityPane() -> impl IntoView {
 
     let reload = Callback::new(move |()| {
         spawn_local(async move {
-            match api::get_json::<CredentialsReply>("/api/auth/credentials").await {
+            match api::get_json_within::<CredentialsReply>("/api/auth/credentials", READ_TIMEOUT_MS)
+                .await
+            {
                 Ok(reply) => {
                     credentials.set(reply.credentials);
                     load_error.set(false);
@@ -522,12 +555,25 @@ pub fn SecurityPane() -> impl IntoView {
         });
     });
     reload.run(());
+    // Only the newest check may report: "Check again" can overlap one that is
+    // still waiting, and the pane can be gone before an answer arrives.
+    let latest_check = StoredValue::new(0u32);
     let check_unused = Callback::new(move |()| {
         unused_failed.set(false);
+        latest_check.update_value(|n| *n += 1);
+        let mine = latest_check.get_value();
         spawn_local(async move {
-            match api::get_json::<RecoveryReply>("/api/auth/recovery").await {
-                Ok(reply) => unused.set(Some(reply.unused_count)),
-                Err(_) => unused_failed.set(true),
+            let result = fetch_unused_count().await;
+            if latest_check.try_get_value() != Some(mine) {
+                return;
+            }
+            match result {
+                Ok(count) => {
+                    unused.try_set(Some(count));
+                }
+                Err(_) => {
+                    unused_failed.try_set(true);
+                }
             }
         });
     });
@@ -616,5 +662,57 @@ pub(super) fn message_view(text: String) -> AnyView {
         view! { <p class="error" role="alert">{text}</p> }.into_any()
     } else {
         view! { <p role="status">{text}</p> }.into_any()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn error(status: u16) -> ApiError {
+        ApiError {
+            status,
+            body: String::new(),
+        }
+    }
+
+    #[test]
+    fn status_text_covers_every_state() {
+        assert_eq!(
+            recovery_status_text(None, false),
+            "Checking recovery codes…"
+        );
+        assert_eq!(
+            recovery_status_text(None, true),
+            "Could not check the recovery codes."
+        );
+        assert_eq!(
+            recovery_status_text(Some(0), false),
+            "No unused recovery codes. Create a new set before you need one."
+        );
+        assert_eq!(
+            recovery_status_text(Some(1), false),
+            "1 unused recovery code left."
+        );
+        assert_eq!(
+            recovery_status_text(Some(10), false),
+            "10 unused recovery codes."
+        );
+    }
+
+    #[test]
+    fn a_known_count_wins_over_an_old_failure() {
+        assert_eq!(
+            recovery_status_text(Some(3), true),
+            "3 unused recovery codes."
+        );
+    }
+
+    #[test]
+    fn only_unanswered_reads_are_retried_and_only_once() {
+        assert!(worth_retrying(&error(0), 0));
+        assert!(!worth_retrying(&error(0), 1));
+        assert!(!worth_retrying(&error(401), 0));
+        assert!(!worth_retrying(&error(500), 0));
     }
 }

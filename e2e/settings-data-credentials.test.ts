@@ -465,6 +465,58 @@ test.describe.serial('settings: data pane and credentials', () => {
     expect(((await ok.json()) as { recoveryCodes: string[] }).recoveryCodes).toHaveLength(10);
   });
 
+  test('Recovery codes: the status resolves after every reload, service worker included', async () => {
+    await openSettings();
+    const status = page.getByRole('status', { name: 'Recovery codes' });
+    await expect(status).toHaveText('10 unused recovery codes.');
+    for (let i = 0; i < 8; i++) {
+      await page.reload();
+      await expect(page.getByRole('heading', { name: 'Preferences' })).toBeVisible();
+      await expect(status).toHaveText('10 unused recovery codes.');
+    }
+  });
+
+  test('Recovery codes: a check that gets no answer ends in an error with Check again', async ({
+    browser,
+  }) => {
+    const copy = await browser.newContext({
+      storageState: await context.storageState(),
+      serviceWorkers: 'block',
+      extraHTTPHeaders: { 'x-forwarded-for': CLIENT_IP },
+      viewport: { width: 1440, height: 900 },
+    });
+    try {
+      const copyPage = await copy.newPage();
+      // The app's request timer runs on the page clock, so the test can run
+      // out the deadline instead of waiting for it.
+      await copyPage.clock.install();
+      let hanging = true;
+      await copyPage.route('**/api/auth/recovery', async (route) => {
+        if (hanging) {
+          return; // never answered: the request stays pending
+        }
+        await route.continue();
+      });
+      await copyPage.goto('/settings');
+      await expect(copyPage.getByRole('heading', { name: 'Preferences' })).toBeVisible();
+      const status = copyPage.getByRole('status', { name: 'Recovery codes' });
+      await expect(status).toHaveText('Checking recovery codes…');
+
+      // The first attempt times out and is repeated once; the second one ends it.
+      await expect(async () => {
+        await copyPage.clock.fastForward(11_000);
+        await expect(status).toHaveText('Could not check the recovery codes.', { timeout: 500 });
+      }).toPass({ timeout: 20_000 });
+
+      hanging = false;
+      await copyPage.getByRole('button', { name: 'Check again' }).click();
+      await expect(status).toHaveText('10 unused recovery codes.');
+      await expect(copyPage.getByRole('button', { name: 'Check again' })).toHaveCount(0);
+    } finally {
+      await copy.close();
+    }
+  });
+
   // ---------------------------------------------------------------- layout
 
   test('at 390px the Settings screen fits, with the tab bar clear of the last section', async () => {

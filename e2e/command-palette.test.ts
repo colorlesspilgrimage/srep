@@ -135,6 +135,30 @@ test.describe.serial('command palette', () => {
     await expect(stats).toBeFocused();
   });
 
+  test('focus the person moved before the opening focus settles is not pulled back', async () => {
+    await home();
+    // Open with a synthetic Ctrl+K and, in the same task, move focus the way a
+    // quick Tab would: after the effects have run but before the timer that
+    // retries the opening focus. That retry must only fill a gap, never undo a
+    // move the person already made.
+    const label = await page.evaluate(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true }),
+      );
+      const input = () => document.querySelector<HTMLElement>('.palette-input');
+      for (let i = 0; i < 50 && document.activeElement !== input(); i++) {
+        await Promise.resolve();
+      }
+      document.querySelector<HTMLElement>('.palette-close')?.focus();
+      // Let the zero-delay retry (and a few frames) run.
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      return document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.tagName;
+    });
+    expect(label).toBe('Close command palette');
+    await page.keyboard.press('Escape');
+    await expect(palette()).toHaveCount(0);
+  });
+
   test('typing filters, shows the count, and Enter navigates', async () => {
     await home();
     await openWithKeyboard();

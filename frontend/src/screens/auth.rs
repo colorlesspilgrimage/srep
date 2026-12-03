@@ -85,7 +85,9 @@ fn ceremony_message(error: CeremonyError) -> String {
 }
 
 async fn fetch_status() -> Option<AuthStatus> {
-    api::get_json::<AuthStatus>("/api/auth/status").await.ok()
+    api::get_json_within::<AuthStatus>("/api/auth/status", api::SHORT_TIMEOUT_MS)
+        .await
+        .ok()
 }
 
 /// Gate for the signed-in shell: renders its children once the session is
