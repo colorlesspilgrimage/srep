@@ -184,6 +184,45 @@ paths:
         '200':
           description: Created deck
 
+  /api/decks/counts:
+    get:
+      tags: [decks]
+      summary: New, learning and due counts per deck
+      description: |
+        One record per non-archived deck, using the same study day (rollover
+        hour and timezone from the study settings), daily new-card and review
+        limits, and snapshot queries as `/api/study/next`.
+
+        `own` counts the deck's cards alone. `subtree` adds every deck below
+        it, with each deck's own daily limits applied before summing, so it
+        matches the counts `/api/study/next?deckId=` reports for that deck.
+        `new` is the unseen cards still offered today (daily new limit minus
+        new cards already studied, capped by what exists); `learning` is
+        learning and relearning cards due before the day ends; `due` is review
+        cards due before the day ends, capped by the remaining daily review
+        limit. Suspended, buried and trashed cards are not counted.
+      responses:
+        '200':
+          description: Counts per deck
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [counts]
+                properties:
+                  counts:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, parentId, own, subtree]
+                      properties:
+                        id: { type: string, format: uuid }
+                        parentId: { type: string, format: uuid, nullable: true }
+                        own: { $ref: '#/components/schemas/DeckCounts' }
+                        subtree: { $ref: '#/components/schemas/DeckCounts' }
+        '401':
+          description: No session
+
   /api/decks/{id}:
     parameters:
       - $ref: '#/components/parameters/DeckId'
@@ -647,6 +686,13 @@ components:
         type: string
         format: uuid
   schemas:
+    DeckCounts:
+      type: object
+      required: [new, learning, due]
+      properties:
+        new: { type: integer, minimum: 0 }
+        learning: { type: integer, minimum: 0 }
+        due: { type: integer, minimum: 0 }
     ApiToken:
       type: object
       required: [id, name, createdAt, lastUsedAt, revokedAt]

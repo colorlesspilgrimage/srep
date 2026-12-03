@@ -26,6 +26,7 @@ use srep_auth::AppState;
 pub mod answer_plan;
 pub mod card_state_plan;
 pub mod day_clock;
+pub mod deck_counts;
 pub mod fsrs_adapter;
 pub mod pack;
 pub mod parked;
@@ -40,6 +41,7 @@ pub mod validation;
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/api/decks/counts", get(deck_counts))
         .route("/api/study/next", get(study_next))
         .route("/api/study/offline-pack", get(study_offline_pack))
         .route("/api/study/answer", post(study_answer))
@@ -51,6 +53,23 @@ pub fn router() -> Router<AppState> {
             "/api/settings/study",
             get(settings_study_get).put(settings_study_put),
         )
+}
+
+async fn deck_counts(
+    State(state): State<AppState>,
+    req_auth: Option<axum::Extension<RequestAuth>>,
+) -> impl IntoResponse {
+    if let Some(resp) = require_auth(req_auth).await {
+        return resp;
+    }
+    match service::deck_counts(&state).await {
+        Ok(counts) => Json(json!({ "counts": counts })).into_response(),
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"bad_request"})),
+        )
+            .into_response(),
+    }
 }
 
 #[derive(Deserialize)]

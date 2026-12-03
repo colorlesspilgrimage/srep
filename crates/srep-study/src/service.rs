@@ -1,6 +1,7 @@
 use crate::answer_plan::{plan_answer, plan_undo, sched_fields_of, PlanFailure};
 use crate::card_state_plan::{plan_bury, plan_suspend, plan_unsuspend, CardStateFailure};
 use crate::day_clock::study_window;
+use crate::deck_counts::{rollup_deck_counts, DeckCountRecord, RollupDeck};
 use crate::fsrs_adapter::{preview_answers, SchedulerPreset};
 use crate::parked::is_parked_state;
 use crate::queue_choice::{choose_next, study_counts, DeckQuota, NewOrder, QueueSource};
@@ -108,26 +109,7 @@ pub async fn study_next(state: &AppState, deck_id: Option<&str>) -> Result<NextR
     } else {
         decks.iter().map(|d| d.id.clone()).collect()
     };
-    let mut scope_decks = Vec::new();
-    let mut quotas = Vec::new();
-    for deck in &decks {
-        let Some(p) = presets.iter().find(|p| p.id == deck.preset_id) else {
-            continue;
-        };
-        if scope_ids.contains(&deck.id) && deck.archived_at.is_none() {
-            scope_decks.push(deck.id.clone());
-            quotas.push(DeckQuota {
-                deck_id: deck.id.clone(),
-                new_per_day: p.new_per_day as u32,
-                reviews_per_day: p.reviews_per_day as u32,
-                new_order: if p.new_order == "random" {
-                    NewOrder::Random
-                } else {
-                    NewOrder::Added
-                },
-            });
-        }
-    }
+    let (scope_decks, quotas) = scope_quotas(&decks, &presets, &scope_ids);
     let snapshots = study
         .read_study_snapshots(StudySnapshotInput {
             deck_ids: scope_decks,
@@ -161,6 +143,86 @@ pub async fn study_next(state: &AppState, deck_id: Option<&str>) -> Result<NextR
             })
         }
     }
+}
+
+/// Active decks inside `scope_ids` that have a preset, with their daily quotas.
+fn scope_quotas(
+    decks: &[srep_domain::types::DeckRow],
+    presets: &[srep_domain::types::PresetRow],
+    scope_ids: &HashSet<String>,
+) -> (Vec<String>, Vec<DeckQuota>) {
+    let mut scope_decks = Vec::new();
+    let mut quotas = Vec::new();
+    for deck in decks {
+        let Some(p) = presets.iter().find(|p| p.id == deck.preset_id) else {
+            continue;
+        };
+        if scope_ids.contains(&deck.id) && deck.archived_at.is_none() {
+            scope_decks.push(deck.id.clone());
+            quotas.push(DeckQuota {
+                deck_id: deck.id.clone(),
+                new_per_day: p.new_per_day as u32,
+                reviews_per_day: p.reviews_per_day as u32,
+                new_order: if p.new_order == "random" {
+                    NewOrder::Random
+                } else {
+                    NewOrder::Added
+                },
+            });
+        }
+    }
+    (scope_decks, quotas)
+}
+
+/// New / learning / due counts for every active deck, own and rolled up over
+/// subdecks. Uses the same study day window, snapshots and per-deck daily
+/// limits as the study queue.
+pub async fn deck_counts(state: &AppState) -> Result<Vec<DeckCountRecord>, StudyError> {
+    let study = StudyStore::new(&state.db);
+    let domain = DomainStore::new(&state.db);
+    let settings = load_settings(&study).await?;
+    let now = now_ms();
+    let window = study_window(now, &settings);
+    study
+        .unbury_expired(now)
+        .await
+        .map_err(|_| StudyError::Internal)?;
+    let decks = domain
+        .list_decks()
+        .await
+        .map_err(|_| StudyError::Internal)?;
+    let presets = domain
+        .list_presets()
+        .await
+        .map_err(|_| StudyError::Internal)?;
+    let active: Vec<_> = decks
+        .iter()
+        .filter(|d| d.archived_at.is_none())
+        .cloned()
+        .collect();
+    let scope_ids: HashSet<String> = active.iter().map(|d| d.id.clone()).collect();
+    let (scope_decks, quotas) = scope_quotas(&active, &presets, &scope_ids);
+    let snapshots = study
+        .read_study_snapshots(StudySnapshotInput {
+            deck_ids: scope_decks,
+            now_ms: now,
+            window,
+            shuffle_deck_ids: quotas
+                .iter()
+                .filter(|q| q.new_order == NewOrder::Random)
+                .map(|q| q.deck_id.clone())
+                .collect(),
+        })
+        .await
+        .map_err(|_| StudyError::Internal)?;
+    let rollup: Vec<_> = active
+        .iter()
+        .map(|d| RollupDeck {
+            id: d.id.clone(),
+            parent_id: d.parent_id.clone(),
+        })
+        .collect();
+    Ok(rollup_deck_counts(&rollup, &quotas, &snapshots))
 }
 
 pub(crate) async fn build_study_card(
