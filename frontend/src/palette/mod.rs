@@ -431,10 +431,10 @@ fn PaletteDialog(handle: PaletteHandle) -> impl IntoView {
                 handle.close();
                 set_timeout(
                     move || {
-                        if commands::path_of(&url) == here {
-                            // Screens read their URL query once on mount; a full
+                        if commands::path_of(&url) == here && here != "/browse" {
+                            // Study reads its URL query once on mount, so a full
                             // load is the reliable way to apply a new one on the
-                            // same screen.
+                            // same screen. Browse reacts to `?q=` changes itself.
                             if let Some(window) = web_sys::window() {
                                 let _ = window.location().set_href(&url);
                             }

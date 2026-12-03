@@ -6,11 +6,11 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::browser_io;
+use crate::screens::state::{StateKind, StatePanel};
 use crate::{
     api::{self, ApiError},
     webauthn::{self, CeremonyError},
 };
-use crate::screens::state::{StateKind, StatePanel};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

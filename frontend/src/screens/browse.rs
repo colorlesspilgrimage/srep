@@ -378,6 +378,18 @@ pub fn BrowseScreen() -> impl IntoView {
         });
     });
 
+    // A new `?q=` on the same screen (e.g. from the command palette) re-runs the
+    // search without a page load. The first run is handled by the effect above.
+    Effect::new(move |previous: Option<String>| {
+        let q = url_query.with(|q| q.get("q").unwrap_or_default());
+        if previous.is_some() && q != signals.query.get_untracked() {
+            signals.query.set(q.clone());
+            signals.status.set(String::new());
+            load(signals, q.clone(), None);
+        }
+        q
+    });
+
     let selected_count = move || signals.selected.with(Vec::len);
     let none_selected = move || selected_count() == 0 || signals.busy.get();
 

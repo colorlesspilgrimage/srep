@@ -243,9 +243,9 @@ test.describe.serial('deck counts and screen states', () => {
     await page.goto('/');
     const empty = page.getByRole('status').filter({ hasText: 'No decks yet' });
     await expect(empty).toBeVisible();
-    await expect(empty.getByRole('link', { name: 'Read the import guide' })).toHaveAttribute(
+    await expect(empty.getByRole('link', { name: 'Import in Settings → Data' })).toHaveAttribute(
       'href',
-      /import-export\.md$/,
+      '/settings',
     );
     await page.unroute('**/api/decks');
   });
