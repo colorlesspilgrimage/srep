@@ -1,11 +1,74 @@
 mod common;
 
-use common::{app_state, execute, now_ms, seed_card, seed_deck, test_pool, Arg};
+use common::{app_state, execute, now_ms, seed_card, seed_deck, test_pool, Arg, SeedIds};
 use srep_auth::AppState;
 use srep_db::DbPool;
 use srep_study::deck_counts::{CountTriple, DeckCountRecord};
 use srep_study::service;
+use std::sync::Mutex;
 use uuid::Uuid;
+
+/// (deck id, note id) of every deck this file seeds, in creation order.
+static SEEDED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+async fn seed(pool: &DbPool, cards: usize, new_per_day: i64, reviews_per_day: i64) -> SeedIds {
+    let seeded = seed_deck(pool, cards, new_per_day, reviews_per_day).await;
+    SEEDED
+        .lock()
+        .unwrap()
+        .push((seeded.deck_id.clone(), seeded.note_id.clone()));
+    seeded
+}
+
+/// The test database is shared by the other study tests (and, on Postgres,
+/// by the whole workspace), whose queue and `study_verify` look at every
+/// deck. Remove everything seeded here so they see only their own data.
+async fn purge(pool: &DbPool) {
+    let seeded: Vec<_> = SEEDED.lock().unwrap().drain(..).rev().collect();
+    let sql = |sqlite: &'static str, postgres: &'static str| match pool.dialect() {
+        "sqlite" => sqlite,
+        _ => postgres,
+    };
+    for (deck_id, note_id) in seeded {
+        let by = |value: &str| vec![Arg::Text(value.to_string())];
+        execute(
+            pool,
+            sql(
+                "DELETE FROM review_log WHERE card_id IN (SELECT id FROM card WHERE deck_id = ?)",
+                "DELETE FROM review_log WHERE card_id IN (SELECT id FROM card WHERE deck_id = $1)",
+            ),
+            by(&deck_id),
+        )
+        .await;
+        execute(
+            pool,
+            sql(
+                "DELETE FROM card WHERE deck_id = ?",
+                "DELETE FROM card WHERE deck_id = $1",
+            ),
+            by(&deck_id),
+        )
+        .await;
+        execute(
+            pool,
+            sql(
+                "DELETE FROM note WHERE id = ?",
+                "DELETE FROM note WHERE id = $1",
+            ),
+            by(&note_id),
+        )
+        .await;
+        execute(
+            pool,
+            sql(
+                "DELETE FROM deck WHERE id = ?",
+                "DELETE FROM deck WHERE id = $1",
+            ),
+            by(&deck_id),
+        )
+        .await;
+    }
+}
 
 fn pick<'a>(rows: &'a [DeckCountRecord], id: &str) -> &'a DeckCountRecord {
     rows.iter()
@@ -68,7 +131,7 @@ async fn counts_roll_up_and_respect_the_new_card_limit(pool: &DbPool, state: &Ap
 
     // Parent: 5 new cards but only 2 new per day, plus 1 review due now and 1
     // review due far in the future (not counted).
-    let parent = seed_deck(pool, 5, 2, 50).await;
+    let parent = seed(pool, 5, 2, 50).await;
     let due_review = seed_card(
         pool,
         &parent.deck_id,
@@ -95,12 +158,12 @@ async fn counts_roll_up_and_respect_the_new_card_limit(pool: &DbPool, state: &Ap
     set_state(pool, &future_review, "review", now + 10 * 86_400_000).await;
 
     // Child: 3 new (limit 20), 1 learning due now.
-    let child = seed_deck(pool, 4, 20, 50).await;
+    let child = seed(pool, 4, 20, 50).await;
     set_state(pool, &child.card_ids[0], "learning", now - 1_000).await;
     reparent(pool, &child.deck_id, &parent.deck_id).await;
 
     // Unrelated root with 1 new card.
-    let other = seed_deck(pool, 1, 20, 50).await;
+    let other = seed(pool, 1, 20, 50).await;
 
     let rows = service::deck_counts(state).await.unwrap();
 
@@ -158,7 +221,7 @@ async fn counts_roll_up_and_respect_the_new_card_limit(pool: &DbPool, state: &Ap
 }
 
 async fn answering_a_new_card_uses_up_the_daily_limit(pool: &DbPool, state: &AppState) {
-    let deck = seed_deck(pool, 3, 2, 50).await;
+    let deck = seed(pool, 3, 2, 50).await;
     let before = service::deck_counts(state).await.unwrap();
     assert_eq!(pick(&before, &deck.deck_id).own.new, 2);
 
@@ -182,8 +245,8 @@ async fn answering_a_new_card_uses_up_the_daily_limit(pool: &DbPool, state: &App
 }
 
 async fn archived_decks_are_left_out(pool: &DbPool, state: &AppState) {
-    let parent = seed_deck(pool, 1, 20, 50).await;
-    let child = seed_deck(pool, 2, 20, 50).await;
+    let parent = seed(pool, 1, 20, 50).await;
+    let child = seed(pool, 2, 20, 50).await;
     reparent(pool, &child.deck_id, &parent.deck_id).await;
     archive(pool, &child.deck_id).await;
 
@@ -193,7 +256,7 @@ async fn archived_decks_are_left_out(pool: &DbPool, state: &AppState) {
 }
 
 async fn trashed_notes_do_not_count(pool: &DbPool, state: &AppState) {
-    let deck = seed_deck(pool, 3, 20, 50).await;
+    let deck = seed(pool, 3, 20, 50).await;
     execute(
         pool,
         match pool.dialect() {
@@ -218,4 +281,5 @@ async fn deck_counts_gate() {
     answering_a_new_card_uses_up_the_daily_limit(&pool, &state).await;
     archived_decks_are_left_out(&pool, &state).await;
     trashed_notes_do_not_count(&pool, &state).await;
+    purge(&pool).await;
 }
