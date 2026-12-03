@@ -5,10 +5,15 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
 use srep_auth::limiters::AuthLimiters;
-use srep_auth::session::SessionRow;
+use srep_auth::recovery_codes::hash_recovery_code;
+use srep_auth::routes::router;
+use srep_auth::session::{now_ms, SessionRow};
 use srep_auth::state::AppState;
 use srep_auth::store::AuthStore;
+use srep_auth::tokens::{csrf_token_for, sha256_hex};
 use srep_auth::types::{
     ApiTokenRow, ChallengePurpose, CredentialRow, DeleteCredentialResult, PairingCodeRow,
     RecoveryRow,
@@ -16,6 +21,7 @@ use srep_auth::types::{
 use srep_auth::webauthn::WebAuthnState;
 use srep_config::{AuthConfig, Config, DatabaseConfig, LogLevel};
 use srep_db::{connect, run_migrations, DbPool};
+use tower::ServiceExt;
 use uuid::Uuid;
 
 /// A Postgres run shares one database across tests and test binaries.
@@ -428,4 +434,265 @@ async fn api_tokens_and_pairing_codes() {
         .unwrap()
         .is_none());
     store.prune_pairing_codes(10_000).await.unwrap();
+}
+
+#[tokio::test]
+async fn replace_recovery_codes_swaps_the_whole_set() {
+    let _guard = LOCK.lock().await;
+    let env = setup().await;
+    let store = env.state.auth_store();
+
+    let old = recovery();
+    store.replace_recovery_codes(&old).await.unwrap();
+    assert!(store.consume_recovery(old[0].id, 10).await.unwrap());
+    assert_eq!(store.list_unused_recovery().await.unwrap().len(), 2);
+
+    let fresh = recovery();
+    store.replace_recovery_codes(&fresh).await.unwrap();
+    let unused = store.list_unused_recovery().await.unwrap();
+    assert_eq!(unused.len(), fresh.len());
+    for row in &fresh {
+        assert!(unused.iter().any(|u| u.id == row.id));
+    }
+    for row in &old {
+        assert!(
+            !unused.iter().any(|u| u.id == row.id),
+            "old codes, used or not, are gone"
+        );
+        assert!(
+            !store.consume_recovery(row.id, 20).await.unwrap(),
+            "a removed code cannot be consumed"
+        );
+    }
+
+    store.replace_recovery_codes(&[]).await.unwrap();
+    assert!(store.list_unused_recovery().await.unwrap().is_empty());
+}
+
+const ORIGIN: &str = "http://localhost:3000";
+
+/// The auth router behind the real `auth_layer`, plus a signed-in session.
+async fn authed_app(env: &Env) -> (axum::Router, String) {
+    let raw = format!("raw-session-{}", Uuid::new_v4());
+    let now = now_ms();
+    env.state
+        .auth_store()
+        .insert_session(&SessionRow {
+            id: Uuid::new_v4(),
+            token_hash: sha256_hex(raw.as_bytes()),
+            created_at: now,
+            last_seen_at: now,
+            expires_at: now + 1_000_000,
+            user_agent: "test".into(),
+        })
+        .await
+        .unwrap();
+    let app = router()
+        .layer(axum::middleware::from_fn_with_state(
+            env.state.clone(),
+            srep_auth::auth_layer,
+        ))
+        .with_state(env.state.clone());
+    (app, raw)
+}
+
+fn regenerate_request(
+    raw: Option<&str>,
+    csrf: Option<&str>,
+    origin: Option<&str>,
+) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri("/api/auth/recovery/regenerate")
+        .header("content-type", "application/json")
+        .header("x-forwarded-for", "203.0.113.9");
+    if let Some(raw) = raw {
+        builder = builder.header("cookie", format!("srep_session={raw}"));
+    }
+    if let Some(csrf) = csrf {
+        builder = builder.header("x-srep-csrf", csrf);
+    }
+    if let Some(origin) = origin {
+        builder = builder.header("origin", origin);
+    }
+    builder.body(Body::from("{}")).unwrap()
+}
+
+async fn json_of(response: axum::response::Response) -> serde_json::Value {
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[tokio::test]
+async fn regenerate_recovery_codes_requires_session_csrf_and_origin() {
+    let _guard = LOCK.lock().await;
+    let env = setup().await;
+    let (app, raw) = authed_app(&env).await;
+    let csrf = csrf_token_for(&raw);
+
+    let status = |req: Request<Body>| {
+        let app = app.clone();
+        async move { app.oneshot(req).await.unwrap().status() }
+    };
+    assert_eq!(
+        status(regenerate_request(None, None, Some(ORIGIN))).await,
+        StatusCode::UNAUTHORIZED,
+        "no session"
+    );
+    assert_eq!(
+        status(regenerate_request(Some(&raw), None, Some(ORIGIN))).await,
+        StatusCode::FORBIDDEN,
+        "missing csrf"
+    );
+    assert_eq!(
+        status(regenerate_request(Some(&raw), Some("wrong"), Some(ORIGIN))).await,
+        StatusCode::FORBIDDEN,
+        "bad csrf"
+    );
+    assert_eq!(
+        status(regenerate_request(
+            Some(&raw),
+            Some(&csrf),
+            Some("https://evil.example")
+        ))
+        .await,
+        StatusCode::FORBIDDEN,
+        "foreign origin"
+    );
+    assert_eq!(
+        status(regenerate_request(Some(&raw), Some(&csrf), None)).await,
+        StatusCode::FORBIDDEN,
+        "no origin"
+    );
+    assert!(
+        env.state
+            .auth_store()
+            .list_unused_recovery()
+            .await
+            .unwrap()
+            .is_empty(),
+        "rejected calls change nothing"
+    );
+}
+
+#[tokio::test]
+async fn regenerate_recovery_codes_invalidates_the_old_set() {
+    let _guard = LOCK.lock().await;
+    let env = setup().await;
+    let store = env.state.auth_store();
+
+    // An earlier set with real scrypt hashes: one used, two unused.
+    let old_plain = ["00000-00001", "00000-00002", "00000-00003"];
+    let old_rows: Vec<RecoveryRow> = old_plain
+        .iter()
+        .map(|code| RecoveryRow {
+            id: Uuid::new_v4(),
+            code_hash: hash_recovery_code(code).unwrap(),
+        })
+        .collect();
+    store.replace_recovery_codes(&old_rows).await.unwrap();
+    assert!(store.consume_recovery(old_rows[0].id, 1).await.unwrap());
+
+    let (app, raw) = authed_app(&env).await;
+    let csrf = csrf_token_for(&raw);
+    let response = app
+        .clone()
+        .oneshot(regenerate_request(Some(&raw), Some(&csrf), Some(ORIGIN)))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_of(response).await;
+    let codes: Vec<String> = serde_json::from_value(body["recoveryCodes"].clone()).unwrap();
+    assert_eq!(codes.len(), 10);
+    for code in &codes {
+        assert_eq!(code.len(), 11, "{code}");
+    }
+    assert_eq!(
+        codes.iter().collect::<std::collections::HashSet<_>>().len(),
+        10
+    );
+
+    // Only hashes are stored, and the old set is gone. (scrypt is slow in debug
+    // builds, so the verification itself is left to the login calls below.)
+    let unused = store.list_unused_recovery().await.unwrap();
+    assert_eq!(unused.len(), 10);
+    for code in &codes {
+        assert!(unused
+            .iter()
+            .all(|row| !row.code_hash.contains(code.as_str())));
+    }
+    for old in &old_rows {
+        assert!(unused.iter().all(|row| row.id != old.id));
+    }
+
+    // The status endpoint sees the new count.
+    let status = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/auth/recovery")
+                .header("cookie", format!("srep_session={raw}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(status.status(), StatusCode::OK);
+    assert_eq!(json_of(status).await["unusedCount"], 10);
+
+    // A new code signs in (single use is covered by the store test); an old one never does.
+    let login = |code: String| {
+        let app = app.clone();
+        async move {
+            app.oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/recovery/login")
+                    .header("content-type", "application/json")
+                    .header("x-forwarded-for", "203.0.113.10")
+                    .body(Body::from(serde_json::json!({ "code": code }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+        }
+    };
+    assert_eq!(
+        login(old_plain[1].to_string()).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(login(codes[0].clone()).await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn regenerate_recovery_codes_shares_the_auth_attempt_limiter() {
+    let _guard = LOCK.lock().await;
+    let env = setup().await;
+    let (app, raw) = authed_app(&env).await;
+    let csrf = csrf_token_for(&raw);
+    // The request helper always comes from 203.0.113.9.
+    while env
+        .state
+        .limiters
+        .auth_attempts
+        .check("203.0.113.9", now_ms())
+        .is_ok()
+    {}
+    let response = app
+        .oneshot(regenerate_request(Some(&raw), Some(&csrf), Some(ORIGIN)))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(
+        env.state
+            .auth_store()
+            .list_unused_recovery()
+            .await
+            .unwrap()
+            .is_empty(),
+        "a rate-limited call must not rotate the codes"
+    );
 }

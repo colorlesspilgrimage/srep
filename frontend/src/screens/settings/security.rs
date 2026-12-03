@@ -1,10 +1,15 @@
-//! Settings → Security: registered credentials (rename / revoke), recovery
-//! code status and session sign-out.
+//! Settings → Security: registered credentials (add / rename / revoke),
+//! recovery codes (status and regeneration) and session sign-out.
 
 use leptos::{prelude::*, task::spawn_local};
 use serde::Deserialize;
+use serde_json::{json, Value};
 
-use crate::api::{self, ApiError};
+use super::browser_io;
+use crate::{
+    api::{self, ApiError},
+    webauthn::{self, CeremonyError},
+};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,6 +30,19 @@ struct CredentialsReply {
 #[serde(rename_all = "camelCase")]
 struct RecoveryReply {
     unused_count: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RegeneratedReply {
+    recovery_codes: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChallengeReply {
+    options: Value,
+    challenge_id: String,
 }
 
 /// `2025-01-31 14:05` (UTC) from epoch milliseconds.
@@ -180,12 +198,313 @@ fn CredentialRow(
     }
 }
 
+/// User-facing text for a failed call on this pane.
+fn call_error(error: &ApiError) -> String {
+    match (error.status, error.code().unwrap_or_default().as_str()) {
+        (0, _) => "The server did not answer. Check your connection and try again.".to_string(),
+        (429, _) => "Too many attempts. Wait a few minutes and try again.".to_string(),
+        (_, "invalid_nickname") => "The nickname must have 1 to 64 characters.".to_string(),
+        (_, "duplicate_credential") => {
+            "This passkey or key is already registered. Use a different one.".to_string()
+        }
+        (_, "verification_failed") => {
+            "The browser answer was not accepted. Nothing was added. Try again.".to_string()
+        }
+        (_, "challenge_expired" | "challenge_invalid") => {
+            "The request expired. Try again.".to_string()
+        }
+        (401 | 403, _) => "Your session has ended. Log in again, then retry.".to_string(),
+        _ => "Something went wrong. Try again.".to_string(),
+    }
+}
+
+fn ceremony_error(error: CeremonyError) -> String {
+    match error {
+        CeremonyError::Unsupported => "This browser does not support passkeys.".to_string(),
+        CeremonyError::Cancelled => {
+            "The request was cancelled or timed out. Nothing was added.".to_string()
+        }
+        CeremonyError::AlreadyEnrolled => {
+            "This passkey or key is already registered. Use a different one.".to_string()
+        }
+        CeremonyError::Failed => {
+            "The device could not finish the request. Nothing was added.".to_string()
+        }
+    }
+}
+
+async fn enroll(kind: &str, nickname: &str) -> Result<(), String> {
+    let challenge: ChallengeReply = api::post_json_csrf(
+        "/api/auth/credentials/options",
+        &json!({ "kind": kind, "nickname": nickname }),
+    )
+    .await
+    .map_err(|e| call_error(&e))?;
+    let response = webauthn::register(&challenge.options, kind == "security_key")
+        .await
+        .map_err(ceremony_error)?;
+    api::post_json_csrf::<Value, _>(
+        "/api/auth/credentials/verify",
+        &json!({
+            "challengeId": challenge.challenge_id,
+            "response": response,
+            "kind": kind,
+            "nickname": nickname,
+        }),
+    )
+    .await
+    .map_err(|e| call_error(&e))?;
+    Ok(())
+}
+
+#[component]
+fn AddCredential(reload: Callback<()>) -> impl IntoView {
+    let nickname = RwSignal::new(String::new());
+    let kind = RwSignal::new("passkey".to_string());
+    let busy = RwSignal::new(false);
+    let result = RwSignal::new(None::<Result<String, String>>);
+
+    let submit = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        if busy.get_untracked() {
+            return;
+        }
+        let name = nickname.get_untracked().trim().to_string();
+        if name.is_empty() || name.chars().count() > 64 {
+            result.set(Some(Err(
+                "Give the credential a nickname of 1 to 64 characters.".to_string(),
+            )));
+            return;
+        }
+        busy.set(true);
+        result.set(None);
+        let kind = kind.get_untracked();
+        spawn_local(async move {
+            let outcome = enroll(&kind, &name).await;
+            busy.set(false);
+            match outcome {
+                Ok(()) => {
+                    nickname.set(String::new());
+                    result.set(Some(Ok(format!("Added “{name}”."))));
+                    reload.run(());
+                }
+                Err(message) => result.set(Some(Err(message))),
+            }
+        });
+    };
+
+    view! {
+        <h3>"Add a credential"</h3>
+        <p class="tui-dim">
+            "Register another passkey or security key so you can still log in if one is lost. A passkey lives on a device or in a password manager; a security key is a separate physical key."
+        </p>
+        <form class="cred-add" on:submit=submit aria-busy=move || busy.get().to_string()>
+            <label>
+                "Nickname"
+                <input
+                    type="text"
+                    maxlength="64"
+                    autocomplete="off"
+                    placeholder="Phone, work laptop, YubiKey…"
+                    disabled=move || busy.get()
+                    prop:value=move || nickname.get()
+                    on:input=move |event| nickname.set(event_target_value(&event))
+                />
+            </label>
+            <label>
+                "Credential type"
+                <select
+                    disabled=move || busy.get()
+                    prop:value=move || kind.get()
+                    on:change=move |event| kind.set(event_target_value(&event))
+                >
+                    <option value="passkey" selected=move || kind.get() == "passkey">"Passkey"</option>
+                    <option value="security_key" selected=move || kind.get() == "security_key">
+                        "Security key"
+                    </option>
+                </select>
+            </label>
+            <div class="cred-actions">
+                <button type="submit" class="browse-btn" disabled=move || busy.get()>
+                    {move || if busy.get() { "Waiting for your device…" } else { "Add credential" }}
+                </button>
+            </div>
+        </form>
+        <div aria-live="polite">
+            {move || {
+                result.get().map(|outcome| match outcome {
+                    Ok(text) => view! { <p class="settings-ok" role="status">{text}</p> }.into_any(),
+                    Err(text) => view! { <p class="error" role="alert">{text}</p> }.into_any(),
+                })
+            }}
+        </div>
+    }
+}
+
+#[derive(Clone)]
+enum Regen {
+    Idle,
+    Confirming,
+    Working,
+    /// The fresh codes, on screen until the person says they saved them.
+    Showing(Vec<String>),
+}
+
+#[component]
+fn RecoveryCodes(
+    unused: RwSignal<Option<u32>>,
+    check_failed: RwSignal<bool>,
+    check: Callback<()>,
+) -> impl IntoView {
+    let stage = RwSignal::new(Regen::Idle);
+    let error = RwSignal::new(None::<String>);
+    let note = RwSignal::new(String::new());
+
+    let regenerate = move |_| {
+        if matches!(stage.get_untracked(), Regen::Working) {
+            return;
+        }
+        stage.set(Regen::Working);
+        error.set(None);
+        note.set(String::new());
+        spawn_local(async move {
+            let result = api::post_json_csrf::<RegeneratedReply, _>(
+                "/api/auth/recovery/regenerate",
+                &json!({}),
+            )
+            .await;
+            match result {
+                Ok(reply) => {
+                    unused.set(Some(reply.recovery_codes.len() as u32));
+                    stage.set(Regen::Showing(reply.recovery_codes));
+                }
+                Err(e) => {
+                    error.set(Some(call_error(&e)));
+                    stage.set(Regen::Idle);
+                }
+            }
+        });
+    };
+
+    view! {
+        <h3>"Recovery codes"</h3>
+        <p role="status" aria-label="Recovery codes">
+            {move || match unused.get() {
+                None if check_failed.get() => "Could not check the recovery codes.".to_string(),
+                None => "Checking recovery codes…".to_string(),
+                Some(0) => "No unused recovery codes. Create a new set before you need one.".to_string(),
+                Some(1) => "1 unused recovery code left.".to_string(),
+                Some(n) => format!("{n} unused recovery codes."),
+            }}
+        </p>
+        {move || {
+            (unused.get().is_none() && check_failed.get()).then(|| view! {
+                <div class="cred-actions">
+                    <button type="button" class="browse-btn" on:click=move |_| check.run(())>
+                        "Check again"
+                    </button>
+                </div>
+            })
+        }}
+        {move || match stage.get() {
+            Regen::Idle => view! {
+                <p class="tui-dim">
+                    "Each code logs you in once if you lose every passkey and key. You can replace the whole set at any time."
+                </p>
+                <div class="cred-actions">
+                    <button type="button" class="browse-btn" on:click=move |_| stage.set(Regen::Confirming)>
+                        "Regenerate recovery codes"
+                    </button>
+                </div>
+            }
+            .into_any(),
+            Regen::Confirming => view! {
+                <p class="settings-warn" role="alert">
+                    "This replaces every recovery code, used or not. Codes you saved before stop working."
+                </p>
+                <div class="cred-actions">
+                    <button type="button" class="browse-btn danger" on:click=regenerate>
+                        "Confirm regenerate"
+                    </button>
+                    <button type="button" class="browse-btn" on:click=move |_| stage.set(Regen::Idle)>
+                        "Cancel"
+                    </button>
+                </div>
+            }
+            .into_any(),
+            Regen::Working => view! {
+                <p class="tui-dim" role="status" aria-busy="true">"Creating new codes…"</p>
+            }
+            .into_any(),
+            Regen::Showing(codes) => {
+                let text = codes.join("\n");
+                let copy_text = text.clone();
+                let file_text = format!(
+                    "srep recovery codes, created {} UTC\nEach code logs you in once. Older codes no longer work.\n\n{}\n",
+                    browser_io::now_label(),
+                    text
+                );
+                view! {
+                    <p class="settings-warn" role="status">
+                        "Save these codes now. They are shown once and cannot be looked up later. The old codes no longer work."
+                    </p>
+                    <pre class="recovery-codes" aria-label="New recovery codes">{text}</pre>
+                    <div class="cred-actions">
+                        <button
+                            type="button"
+                            class="browse-btn"
+                            on:click=move |_| {
+                                let copy_text = copy_text.clone();
+                                spawn_local(async move {
+                                    let ok = browser_io::copy_to_clipboard(&copy_text).await;
+                                    note.set(if ok {
+                                        "Codes copied to the clipboard.".to_string()
+                                    } else {
+                                        "The browser would not copy them. Select the codes and copy by hand, or download the file.".to_string()
+                                    });
+                                });
+                            }
+                        >
+                            "Copy codes"
+                        </button>
+                        <button
+                            type="button"
+                            class="browse-btn"
+                            on:click=move |_| {
+                                browser_io::save_text_file(&file_text, "srep-recovery-codes.txt");
+                                note.set("Downloaded srep-recovery-codes.txt.".to_string());
+                            }
+                        >
+                            "Download codes"
+                        </button>
+                        <button type="button" class="data-primary" on:click=move |_| {
+                            stage.set(Regen::Idle);
+                            note.set(String::new());
+                        }>
+                            "I saved these codes"
+                        </button>
+                    </div>
+                    {move || {
+                        let text = note.get();
+                        (!text.is_empty()).then(|| view! { <p class="tui-dim" role="status">{text}</p> })
+                    }}
+                }
+                .into_any()
+            }
+        }}
+        {move || {
+            error.get().map(|text| view! { <p class="error" role="alert">{text}</p> })
+        }}
+    }
+}
+
 #[component]
 pub fn SecurityPane() -> impl IntoView {
     let credentials = RwSignal::new(Vec::<Credential>::new());
     let loaded = RwSignal::new(false);
     let load_error = RwSignal::new(false);
     let unused = RwSignal::new(None::<u32>);
+    let unused_failed = RwSignal::new(false);
     let message = RwSignal::new(String::new());
     let signing_out = RwSignal::new(false);
 
@@ -202,11 +521,16 @@ pub fn SecurityPane() -> impl IntoView {
         });
     });
     reload.run(());
-    spawn_local(async move {
-        if let Ok(reply) = api::get_json::<RecoveryReply>("/api/auth/recovery").await {
-            unused.set(Some(reply.unused_count));
-        }
+    let check_unused = Callback::new(move |()| {
+        unused_failed.set(false);
+        spawn_local(async move {
+            match api::get_json::<RecoveryReply>("/api/auth/recovery").await {
+                Ok(reply) => unused.set(Some(reply.unused_count)),
+                Err(_) => unused_failed.set(true),
+            }
+        });
     });
+    check_unused.run(());
 
     let sign_out = move |everywhere: bool| {
         if signing_out.get_untracked() {
@@ -239,7 +563,14 @@ pub fn SecurityPane() -> impl IntoView {
             <h3>"Credentials"</h3>
             {move || {
                 if load_error.get() {
-                    view! { <p class="error" role="alert">"Could not load credentials."</p> }.into_any()
+                    view! {
+                        <p class="error" role="alert">"Could not load credentials."</p>
+                        <div class="cred-actions">
+                            <button type="button" class="browse-btn" on:click=move |_| reload.run(())>
+                                "Try again"
+                            </button>
+                        </div>
+                    }.into_any()
                 } else if !loaded.get() {
                     view! { <p class="tui-dim">"Loading…"</p> }.into_any()
                 } else {
@@ -254,15 +585,8 @@ pub fn SecurityPane() -> impl IntoView {
                     }.into_any()
                 }
             }}
-            <h3>"Recovery codes"</h3>
-            <p role="status" aria-label="Recovery codes">
-                {move || match unused.get() {
-                    None => "Checking recovery codes…".to_string(),
-                    Some(0) => "No unused recovery codes. Create a new set before you need one.".to_string(),
-                    Some(1) => "1 unused recovery code left.".to_string(),
-                    Some(n) => format!("{n} unused recovery codes."),
-                }}
-            </p>
+            <AddCredential reload=reload />
+            <RecoveryCodes unused=unused check_failed=unused_failed check=check_unused />
             <h3>"Sessions"</h3>
             <div class="cred-actions">
                 <button type="button" class="browse-btn" disabled=move || signing_out.get() on:click=move |_| sign_out(false)>
