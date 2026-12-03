@@ -1,5 +1,5 @@
 import { test, expect, type BrowserContext, type Page } from '@playwright/test';
-import { resetAuthViaCli } from './support/cli';
+import { E2E_ORIGIN, resetAuthViaCli } from './support/cli';
 import {
   addNote,
   createDeck,
@@ -31,7 +31,7 @@ test.describe.serial('study screen r11a', () => {
     await page.goto('/');
 
     const authHeaders = {
-      origin: 'http://localhost:4173',
+      origin: E2E_ORIGIN,
       'content-type': 'application/json',
     };
     const optionsResponse = await page.request.post('/api/auth/setup/options', {
@@ -154,7 +154,7 @@ test.describe.serial('study screen r11a', () => {
     // call with a session, needs origin + CSRF headers.
     const response = await page.request.post('/api/study/verify', {
       headers: {
-        origin: 'http://localhost:4173',
+        origin: E2E_ORIGIN,
         'x-srep-csrf': await csrf(page),
         'content-type': 'application/json',
         ...studyClockHeader(),

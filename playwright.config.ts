@@ -7,7 +7,8 @@ delete webEnv.NODE_ENV;
 const runAddress = `10.${randomInt(256)}.${randomInt(256)}.${randomInt(1, 255)}`;
 const rustE2e = process.env.SREP_E2E_RUST === '1';
 
-const rustPort = '4173';
+// E2E_PORT lets several checkouts run the suite side by side on one machine.
+const rustPort = process.env.E2E_PORT ?? '4173';
 const nodeEnv = {
   ...webEnv,
   NODE_ENV: 'production',
@@ -25,11 +26,20 @@ const nodeEnv = {
   SREP_RP_ID: 'localhost',
 };
 
+// Specs that pin behaviour the v2 server does not have yet. They fail today, so
+// CI skips the file instead of the assertion: delete the entry when the bug is
+// fixed so the spec gates again.
+//  - cloze-cards: POST /api/notes creates no cards for the Cloze note type
+//    (crates/srep-domain/src/core/card_plan.rs skips `{{cloze:` templates) and
+//    the study renderer (crates/srep-study/src/service.rs render_pair) does not
+//    expand `{{cloze:Field}}`.
+const KNOWN_BUGS = /cloze-cards\.test\.ts$/;
+
 export default defineConfig({
   testDir: 'e2e',
-  // v2 Leptos UI is not yet at v1 parity; CI runs the Rust smoke suite only.
-  testMatch:
-    rustE2e && process.env.CI ? /(health|auth-ui|deck-counts|settings-data-credentials|command-palette)\.test\.ts/ : undefined,
+  // In CI every spec runs against the Rust server except the ones listed in
+  // KNOWN_BUGS. Locally (no CI) everything runs, known bugs included.
+  testIgnore: rustE2e && process.env.CI ? KNOWN_BUGS : undefined,
   workers: 1,
   fullyParallel: false,
   use: {

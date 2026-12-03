@@ -3,7 +3,7 @@ import path from 'node:path';
 
 const root = path.resolve(import.meta.dirname, '..', '..');
 
-export const E2E_ORIGIN = 'http://localhost:4173';
+export const E2E_ORIGIN = `http://localhost:${process.env.E2E_PORT ?? '4173'}`;
 
 export function resetAuthViaCli(): string {
   const env = {

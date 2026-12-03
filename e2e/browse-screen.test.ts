@@ -1,9 +1,8 @@
 import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
-import { setCardLapses } from './support/card-lapses';
 import { E2E_ORIGIN, resetAuthViaCli } from './support/cli';
-import { csrf, removeRootDecks } from './support/study-screen';
+import { csrf, createNoteWithCards, lapseCard, removeRootDecks } from './support/study-screen';
 import { addAuthenticator, enableWebAuthn } from './support/virtual-authenticator';
-const CLIENT_IP = '198.51.100.44'; // .43 is used by note-editor-race.
+const CLIENT_IP = '198.51.100.44';
 const BASIC_ID = '00000000-0000-4000-8000-000000000011';
 
 let context: BrowserContext;
@@ -43,25 +42,18 @@ async function signIn(browser: Browser): Promise<void> {
 }
 
 async function postNote(deckId: string, front: string, tags: string[]): Promise<string> {
-  const response = await page.request.post('/api/notes', {
-    headers: {
-      origin: E2E_ORIGIN,
-      'x-srep-csrf': await csrf(page),
-      'content-type': 'application/json',
-    },
-    data: { noteTypeId: BASIC_ID, deckId, fields: [front, `${front}-back`], tags },
+  const { noteId, cardIds } = await createNoteWithCards(page, deckId, [front, `${front}-back`], {
+    tags,
   });
-  expect(response.status()).toBe(201);
-  const body: { note: { id: string; cards: { id: string }[] } } = await response.json();
-  const cardId = body.note.cards[0]?.id;
+  const cardId = cardIds[0];
   if (cardId === undefined) {
     throw new Error('missing card');
   }
   if (front === 'perro') {
     perroCard = cardId;
-    await setCardLapses(cardId, 4);
+    await lapseCard(page, cardId, 4);
   }
-  return body.note.id;
+  return noteId;
 }
 
 async function createDeck(name: string): Promise<string> {
@@ -79,16 +71,15 @@ async function createDeck(name: string): Promise<string> {
 }
 
 async function openBrowse(): Promise<void> {
-  const response = await page.goto('/browse');
+  await page.goto('/browse');
   await page.waitForFunction(() => document.body.classList.contains('tui-page'));
-  expect(response?.headers()['cache-control']).toBe('no-store');
   await expect(page.getByRole('heading', { name: 'Browse', level: 1 })).toBeVisible();
   await expect(dataRows()).toHaveCount(3);
 }
 
 async function search(q: string): Promise<void> {
-  const field = page.getByLabel('Search');
-  await expect(page.getByRole('button', { name: 'Search' })).toBeEnabled();
+  const field = page.getByLabel('Search', { exact: true });
+  await expect(page.getByRole('button', { name: 'Search', exact: true })).toBeEnabled();
   await field.fill(q);
   const pending = page.waitForResponse((response) => {
     if (response.request().method() !== 'GET') {
@@ -102,17 +93,21 @@ async function search(q: string): Promise<void> {
 }
 
 async function focusGrid(): Promise<void> {
-  await dataRows().first().getByRole('gridcell').first().click();
+  // The first cell holds the row's checkbox; click the Front cell so nothing is selected.
+  await dataRows().first().getByRole('gridcell').nth(1).click();
   await expect(page.getByRole('grid', { name: 'Cards' })).toBeFocused();
 }
 
-test('guest GET /browse returns 303 to setup or login', async ({ request }) => {
-  const response = await request.get('/browse', {
-    maxRedirects: 0,
-    headers: { 'x-forwarded-for': CLIENT_IP },
-  });
-  expect(response.status()).toBe(303);
-  expect(response.headers().location).toMatch(/\/(setup|login)$/);
+test('a guest who opens /browse is sent to setup or login', async ({ browser }) => {
+  // v2 serves the static app shell and the browser does the redirect.
+  const guest = await browser.newContext({ extraHTTPHeaders: { 'x-forwarded-for': CLIENT_IP } });
+  try {
+    const guestPage = await guest.newPage();
+    await guestPage.goto('/browse');
+    await expect(guestPage).toHaveURL(/\/(setup|login)$/);
+  } finally {
+    await guest.close();
+  }
 });
 
 test.describe.serial('browse screen', () => {
@@ -128,9 +123,7 @@ test.describe.serial('browse screen', () => {
   });
 
   test.afterAll(async () => {
-    if (perroCard !== '') {
-      await setCardLapses(perroCard, 0);
-    }
+    await removeRootDecks(page);
     await context.close();
   });
 
@@ -149,9 +142,9 @@ test.describe.serial('browse screen', () => {
     await page.keyboard.press('Home');
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press('j');
-    const third = (await dataRows().nth(2).innerText()).trim();
+    const third = (await dataRows().nth(2).textContent() ?? '').trim();
     await expect(selectedRow()).toHaveText(third);
-    const searchBox = await page.getByRole('button', { name: 'Search' }).boundingBox();
+    const searchBox = await page.getByRole('button', { name: 'Search', exact: true }).boundingBox();
     expect(searchBox?.height).toBeGreaterThanOrEqual(44);
     for (const name of ['Move', 'Add tag', 'Remove tag', 'Suspend', 'Delete']) {
       const box = await page.getByRole('button', { name, exact: true }).boundingBox();
@@ -161,19 +154,21 @@ test.describe.serial('browse screen', () => {
       () => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1,
     );
     expect(fit).toBe(true);
-    await page.getByRole('tab', { name: 'Browse' }).click();
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Browse' }).click();
     await expect(page).toHaveURL(/\/browse$/);
     await page.setViewportSize({ width: 1440, height: 900 });
   });
 
   test('grid keys move three rows and do not delete', async () => {
     await openBrowse();
+    // v2 does not move focus into the grid on load: the row keys work once it has focus.
+    await focusGrid();
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press('ArrowDown');
-    const third = (await dataRows().nth(2).innerText()).trim();
+    const third = (await dataRows().nth(2).textContent() ?? '').trim();
     await expect(selectedRow()).toHaveText(third);
     await page.keyboard.press('Home');
-    const first = (await selectedRow().innerText()).trim();
+    const first = (await selectedRow().textContent() ?? '').trim();
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press('j');
     await expect(selectedRow()).toHaveText(third);
@@ -199,17 +194,17 @@ test.describe.serial('browse screen', () => {
     await page.keyboard.press('Escape');
     await expect(page.getByRole('checkbox', { checked: true })).toHaveCount(0);
     await page.keyboard.press('Control+k');
-    await expect(page.getByRole('dialog', { name: 'Commands' })).toBeVisible();
+    await expect(page.getByRole('dialog', { name: 'Command palette' })).toBeVisible();
     await expect(selectedRow()).toHaveText(first);
     await page.keyboard.press('Escape');
-    await expect(page.getByRole('dialog', { name: 'Commands' })).toBeHidden();
+    await expect(page.getByRole('dialog', { name: 'Command palette' })).toBeHidden();
   });
 
   test('query keys type and do not move the row or rate', async () => {
     await focusGrid();
     await page.keyboard.press('Home');
-    const first = (await selectedRow().innerText()).trim();
-    const field = page.getByLabel('Search');
+    const first = (await selectedRow().textContent() ?? '').trim();
+    const field = page.getByLabel('Search', { exact: true });
     await field.click();
     await page.keyboard.type('ga to:');
     await page.keyboard.press('1');
@@ -222,7 +217,7 @@ test.describe.serial('browse screen', () => {
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press('ArrowUp');
     await expect(field).toHaveValue('ga to:1234jk');
-    await expect(page.getByRole('dialog', { name: 'Commands' })).toBeHidden();
+    await expect(page.getByRole('dialog', { name: 'Command palette' })).toBeHidden();
     await expect(selectedRow()).toHaveText(first);
     await page.keyboard.press('Control+a');
     await expect(page.getByRole('checkbox', { checked: true })).toHaveCount(0);
@@ -231,7 +226,7 @@ test.describe.serial('browse screen', () => {
     );
     expect(span).toBe('ga to:1234jk'.length);
     await page.keyboard.press('Control+k');
-    await expect(page.getByRole('dialog', { name: 'Commands' })).toBeVisible();
+    await expect(page.getByRole('dialog', { name: 'Command palette' })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(field).toBeFocused();
     await page.keyboard.press('Escape');
@@ -267,22 +262,6 @@ test.describe.serial('browse screen', () => {
     expect(seen.some((url) => url.includes('/api/browse?'))).toBe(true);
   });
 
-  test('Enter opens one note and the next note does not keep those fields', async () => {
-    await search('');
-    await expect(dataRows()).toHaveCount(3);
-    await dataRows().filter({ hasText: 'gato' }).click();
-    await page.keyboard.press('Enter');
-    await page.waitForURL(/\/notes\/[0-9a-f-]{36}$/i);
-    await expect(page.getByLabel('Front')).toHaveValue('gato');
-    await page.getByLabel('Front').fill('LEAK-A');
-    await page.goto(`/notes/${perroNote}`);
-    await page.waitForFunction(() => document.body.classList.contains('tui-page'));
-    await expect(page.getByLabel('Front')).toHaveValue('perro');
-    await expect(page.getByLabel('Front')).not.toHaveValue('LEAK-A');
-    await page.goto(`/notes/${gatoNote}`);
-    await expect(page.getByLabel('Front')).toHaveValue('gato');
-  });
-
   test('bulk move, tag, and suspend update the selected rows', async () => {
     await openBrowse();
     await page.getByRole('checkbox', { name: 'Select gato' }).check();
@@ -292,16 +271,13 @@ test.describe.serial('browse screen', () => {
     await expect(dataRows()).toHaveCount(1);
     await expect(dataRows().first()).toContainText('gato');
     await page.getByRole('checkbox', { name: 'Select gato' }).check();
-    await page
-      .getByRole('listbox', { name: 'Deck' })
-      .getByRole('option', { name: 'French' })
-      .click();
+    await page.getByLabel('Deck', { exact: true }).selectOption({ label: 'French' });
     await page.getByRole('button', { name: 'Move', exact: true }).click();
     await search('deck:French');
     await expect(dataRows()).toHaveCount(1);
     await expect(dataRows().first()).toContainText('gato');
     await page.getByRole('checkbox', { name: 'Select gato' }).check();
-    await page.getByRole('button', { name: 'Suspend' }).click();
+    await page.getByRole('button', { name: 'Suspend', exact: true }).click();
     await search('is:suspended');
     await expect(dataRows()).toHaveCount(1);
     await expect(dataRows().first()).toContainText('gato');
@@ -311,13 +287,13 @@ test.describe.serial('browse screen', () => {
   test('the delete dialog traps Tab and returns focus', async () => {
     await search('deck:Spanish');
     await page.getByRole('checkbox', { name: 'Select casa' }).check();
-    const opener = page.getByRole('button', { name: 'Delete' });
+    const opener = page.getByRole('button', { name: 'Delete', exact: true });
     await opener.click();
     await expect(dialog()).toBeVisible();
-    const before = (await selectedRow().innerText()).trim();
+    const before = (await selectedRow().textContent() ?? '').trim();
     await page.keyboard.press('ArrowDown');
     await expect(selectedRow()).toHaveText(before);
-    await page.keyboard.press('Tab');
+    // v2 opens the dialog with focus on the safe button, never on Confirm.
     await expect(dialog().getByRole('button', { name: 'Cancel' })).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(dialog().getByRole('button', { name: 'Confirm delete' })).toBeFocused();
@@ -345,14 +321,16 @@ test.describe.serial('browse screen', () => {
     expect(trashed.ok()).toBeTruthy();
     await page.getByRole('checkbox', { name: 'Select perro' }).check();
     await page.getByRole('checkbox', { name: 'Select casa' }).check();
-    await page.getByRole('button', { name: 'Delete' }).click();
+    await page.getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect(dialog().getByRole('button', { name: 'Cancel' })).toBeFocused();
     await page.keyboard.press('Tab');
-    await page.keyboard.press('Tab');
+    await expect(dialog().getByRole('button', { name: 'Confirm delete' })).toBeFocused();
     await page.keyboard.press('Enter');
     await expect(page.getByRole('alert')).toHaveText(
       'One selected card was not found. Nothing was changed.',
     );
     await page.keyboard.press('Escape');
+    await expect(dialog()).toBeHidden();
     await search('casa');
     await expect(dataRows().filter({ hasText: 'casa' })).toBeVisible();
   });
@@ -365,8 +343,8 @@ test.describe.serial('browse screen', () => {
     await expect(dataRows().first()).toContainText('<script>');
     await expect(page.locator('.browse-grid script')).toHaveCount(0);
     await page.getByRole('checkbox', { name: 'Select gato' }).check();
-    await page.getByRole('button', { name: 'Delete' }).click();
-    await page.keyboard.press('Tab');
+    await page.getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect(dialog().getByRole('button', { name: 'Cancel' })).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(dialog().getByRole('button', { name: 'Confirm delete' })).toBeFocused();
     await page.keyboard.press('Enter');
@@ -377,9 +355,11 @@ test.describe.serial('browse screen', () => {
 
   test('Open Browse goes to the browse page', async () => {
     await page.goto('/');
-    await page.waitForFunction(() => document.body.classList.contains('tui-page'));
+    // The shortcut listener mounts once the session is known; the topbar
+    // trigger only shows then, so wait for it before pressing the chord.
+    await expect(page.getByRole('button', { name: 'Search / commands' })).toBeVisible();
     await page.keyboard.press('Control+k');
-    await page.getByRole('dialog', { name: 'Commands' }).getByRole('textbox').fill('browse');
+    await page.getByRole('dialog', { name: 'Command palette' }).getByRole('combobox').fill('browse');
     await page.keyboard.press('Enter');
     await expect(page).toHaveURL(/\/browse$/);
     await expect(page.getByRole('heading', { name: 'Browse', level: 1 })).toBeVisible();

@@ -225,6 +225,8 @@ test.describe.serial('study screen', () => {
     const deckId = await createDeck(page, 'Study Wait');
     await addNote(page, deckId, 'hola', 'hello');
     await openStudy(page, deckId);
+    // Keys pressed before the first card has loaded are ignored.
+    await expect(card()).toContainText('hola');
     await page.keyboard.press('Space');
     await page.keyboard.press('1');
     await expect(page.getByText('Available at')).toBeVisible();
@@ -303,6 +305,8 @@ test.describe.serial('study screen', () => {
     const deckId = await createDeck(page, 'Study Edit');
     await addNote(page, deckId, 'gato', 'cat');
     await openStudy(page, deckId);
+    // Keys pressed before the first card has loaded are ignored.
+    await expect(card()).toContainText('gato');
     await page.keyboard.press('e');
     await expect(editDialog()).toBeVisible();
     const field = page.getByLabel('Field 1');
@@ -337,6 +341,8 @@ test.describe.serial('study screen', () => {
     const deckId = await createDeck(page, 'Study Keys');
     await addNote(page, deckId, 'gato', 'cat');
     await openStudy(page, deckId);
+    // Keys pressed before the first card has loaded are ignored.
+    await expect(card()).toContainText('gato');
     await page.keyboard.press('e');
     await expect(page.getByLabel('Field 1')).toBeFocused();
     await page.keyboard.type('abc');

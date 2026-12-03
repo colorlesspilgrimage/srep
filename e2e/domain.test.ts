@@ -1,5 +1,6 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { E2E_ORIGIN, resetAuthViaCli } from './support/cli';
+import { cardsOfNote, removeRootDecks } from './support/study-screen';
 import { addAuthenticator, enableWebAuthn } from './support/virtual-authenticator';
 
 let counter = 0;
@@ -7,14 +8,14 @@ const unique = (name: string) => `${name}-${process.pid}-${(counter += 1)}`;
 
 const BASIC_ID = '00000000-0000-4000-8000-000000000011';
 const BASIC_REVERSED_ID = '00000000-0000-4000-8000-000000000012';
-const CLOZE_ID = '00000000-0000-4000-8000-000000000013';
 const PNG = Buffer.from(
   '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000b49444154789c6360000200000500017a5eab3f0000000049454e44ae426082',
   'hex',
 );
 
-type Card = { front: string; back: string; deckId: string };
-type Note = { id: string; cards: Card[]; tags: string[] };
+// v2's create-note response is the bare note: it has no `cards` (v1 did), so the
+// cards are read back through /api/browse and /api/study/next.
+type Note = { id: string };
 
 test.describe.serial('decks, notes and media', () => {
   let context: BrowserContext;
@@ -34,6 +35,7 @@ test.describe.serial('decks, notes and media', () => {
   });
 
   test.afterAll(async () => {
+    await removeRootDecks(page);
     await context.close();
   });
 
@@ -70,17 +72,23 @@ test.describe.serial('decks, notes and media', () => {
       post<{ note: Note }>('/api/notes', { noteTypeId, deckId: child.id, fields, tags: ['E2E'] });
     const basic = (await create(BASIC_ID, ['犬', 'dog'])).note;
     const reversed = (await create(BASIC_REVERSED_ID, ['犬', 'dog'])).note;
-    const cloze = (await create(CLOZE_ID, ['{{c1::Tokyo}} is the capital of {{c2::Japan}}', '']))
-      .note;
-    expect([basic, reversed, cloze].map((n) => n.cards.length)).toEqual([1, 2, 2]);
-    expect(basic.tags).toEqual(['e2e']);
+    const cards = await Promise.all([basic, reversed].map((n) => cardsOfNote(page, n.id)));
+    expect(cards.map((c) => c.length)).toEqual([1, 2]);
+    for (const card of cards.flat()) {
+      expect(card.deckId).toBe(child.id);
+      expect(card.deckPath).toBe(child.path);
+      // v2 keeps the tag as typed (v1 lower-cased it); tag search ignores case.
+      expect(card.tags).toEqual(['E2E']);
+    }
+    const tagged = await page.request.get('/api/browse?q=tag:e2e');
+    const { rows }: { rows: { noteId: string }[] } = await tagged.json();
+    expect(rows.map((row) => row.noteId).sort()).toEqual(
+      [...cards.flat().map((card) => card.noteId)].sort(),
+    );
 
-    const read = await page.request.get(`/api/notes/${cloze.id}`);
+    const read = await page.request.get(`/api/notes/${basic.id}`);
     const { note }: { note: Note } = await read.json();
-    expect(note.cards.map((c) => c.front)).toEqual([
-      '<span class="cloze">[...]</span> is the capital of Japan',
-      'Tokyo is the capital of <span class="cloze">[...]</span>',
-    ]);
+    expect(note.id).toBe(basic.id);
 
     const renamed = await page.request.patch(`/api/decks/${root.id}`, {
       headers: await headers(),

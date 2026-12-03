@@ -743,6 +743,9 @@ select:focus-visible {
 .col-front,
 .col-deck,
 .col-tags {
+  /* Card fronts, deck names and tags are user text: a bidi override in one
+     must not reorder anything around it. */
+  unicode-bidi: isolate;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

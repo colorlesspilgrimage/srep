@@ -78,9 +78,22 @@ async fn serve_media(
     }
     let ctx = DomainCtx::new(&state);
     match media::read_media(&ctx, &sha).await {
-        Ok((row, bytes)) => {
-            (StatusCode::OK, [(header::CONTENT_TYPE, row.mime)], bytes).into_response()
-        }
+        // Uploads are user content served from the app's own origin: never let
+        // the browser sniff a different type, and never let a document that
+        // is opened directly run anything.
+        Ok((row, bytes)) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, row.mime),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+                (
+                    header::CONTENT_SECURITY_POLICY,
+                    "sandbox; default-src 'none'".to_string(),
+                ),
+            ],
+            bytes,
+        )
+            .into_response(),
         Err(e) => error_response(e),
     }
 }

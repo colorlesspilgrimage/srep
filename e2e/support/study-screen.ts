@@ -96,3 +96,82 @@ export function untilText(ms: number): string {
     minute: '2-digit',
   }).format(new Date(ms));
 }
+
+export type BrowseCard = {
+  cardId: string;
+  noteId: string;
+  deckId: string;
+  deckPath: string;
+  tags: string[];
+};
+
+/**
+ * The cards of one note. v2's create-note response is the bare note (it has no
+ * `cards`), so the cards are read back through the browse API, which lists
+ * every card with its note id.
+ */
+export async function cardsOfNote(page: Page, noteId: string): Promise<BrowseCard[]> {
+  const found: BrowseCard[] = [];
+  let cursor: string | null = null;
+  do {
+    const query: string = `limit=100${cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`}`;
+    const response = await page.request.get(`/api/browse?${query}`);
+    expect(response.ok()).toBeTruthy();
+    const body: { rows: BrowseCard[]; nextCursor: string | null } = await response.json();
+    found.push(...body.rows.filter((row) => row.noteId === noteId));
+    cursor = body.nextCursor;
+  } while (cursor !== null);
+  return found;
+}
+
+/** Create a note through the API and return its id with its card ids. */
+export async function createNoteWithCards(
+  page: Page,
+  deckId: string,
+  fields: string[],
+  options: { noteTypeId?: string; tags?: string[] } = {},
+): Promise<{ noteId: string; cardIds: string[] }> {
+  const response = await page.request.post('/api/notes', {
+    headers: jsonHeaders(await csrf(page)),
+    data: {
+      noteTypeId: options.noteTypeId ?? BASIC_ID,
+      deckId,
+      fields,
+      tags: options.tags ?? [],
+    },
+  });
+  expect(response.status(), await response.text()).toBe(201);
+  const body: { note: { id: string } } = await response.json();
+  const cards = await cardsOfNote(page, body.note.id);
+  return { noteId: body.note.id, cardIds: cards.map((card) => card.cardId) };
+}
+
+/**
+ * Give a card `lapses` lapses through the study API (answer Easy once so it is
+ * a review card, then fail it and re-pass it `lapses` times), so a spec can
+ * exercise `prop:lapses` without writing to the database directly.
+ */
+export async function lapseCard(page: Page, cardId: string, lapses: number): Promise<void> {
+  const token = await csrf(page);
+  let reps = 0;
+  let state = 'new';
+  let current = 0;
+  const answer = async (rating: 1 | 3 | 4): Promise<void> => {
+    const response = await page.request.post('/api/study/answer', {
+      headers: jsonHeaders(token),
+      data: { cardId, rating, reps, elapsedMs: 1000 },
+    });
+    expect(response.ok(), await response.text()).toBeTruthy();
+    const body: { card: { state: string; reps: number; lapses: number } } = await response.json();
+    ({ state, reps, lapses: current } = body.card);
+  };
+  await answer(4);
+  for (let lapse = 1; lapse <= lapses; lapse += 1) {
+    await answer(1);
+    for (let guard = 0; state !== 'review' && guard < 6; guard += 1) {
+      await answer(3);
+    }
+    expect(state).toBe('review');
+  }
+  expect(current).toBe(lapses);
+}

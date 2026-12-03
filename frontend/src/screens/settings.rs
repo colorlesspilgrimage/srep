@@ -107,9 +107,10 @@ pub fn SettingsScreen() -> impl IntoView {
                         .map(|&id| {
                             let active = move || theme.id.get() == id;
                             view! {
-                                <li>
+                                <li role="presentation">
                                     <button
                                         type="button"
+                                        role="option"
                                         class=move || {
                                             if active() {
                                                 "theme-pick is-active"
@@ -117,7 +118,7 @@ pub fn SettingsScreen() -> impl IntoView {
                                                 "theme-pick"
                                             }
                                         }
-                                        aria-selected=active
+                                        aria-selected=move || active().to_string()
                                         on:click=move |_| pick(id)
                                     >
                                         {themes::theme_label(id)}

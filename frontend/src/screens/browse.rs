@@ -444,6 +444,16 @@ pub fn BrowseScreen() -> impl IntoView {
         signals.delete_open.set(false);
         focus(delete_button);
     };
+    // "Confirm delete" is disabled while the request is in flight, which drops
+    // keyboard focus to <body>. When a failed delete leaves the dialog open,
+    // put focus back inside it so Escape and the Tab trap keep working.
+    Effect::new(move |was_busy: Option<bool>| {
+        let busy = signals.busy.get();
+        if was_busy == Some(true) && !busy && signals.delete_open.get_untracked() {
+            focus(cancel_button);
+        }
+        busy
+    });
 
     view! {
         <section
@@ -621,7 +631,19 @@ pub fn BrowseScreen() -> impl IntoView {
                     </div>
                     <For
                         each=move || signals.rows.get()
-                        key=|r| r.card_id.clone()
+                        // The key covers everything a row shows, so a bulk action
+                        // (suspend, move, tag) re-renders the rows it changed.
+                        key=|r| {
+                            format!(
+                                "{}|{}|{}|{}|{}|{}",
+                                r.card_id,
+                                r.state,
+                                r.deck_path,
+                                r.due,
+                                r.lapses,
+                                r.tags.join("\u{1f}"),
+                            )
+                        }
                         children=move |row| {
                             let id = row.card_id.clone();
                             let row_id = format!("browse-row-{id}");
