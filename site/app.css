@@ -102,15 +102,30 @@ button:active:not(:disabled) {
   background: var(--tui-selection);
 }
 
+/* Links styled as buttons (state panels). */
+a.browse-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--tui-fg);
+}
+
+a.browse-btn:hover {
+  text-decoration: none;
+  background: var(--tui-raised);
+  border-color: var(--tui-border-strong);
+}
+
 button:disabled,
 .browse-btn:disabled {
-  opacity: 0.45;
+  opacity: 0.6;
   cursor: not-allowed;
 }
 
 /* One primary action per screen. */
 .auth-primary,
-.study-reveal {
+.study-reveal,
+.btn-primary {
   background: var(--tui-accent) !important;
   border-color: var(--tui-accent) !important;
   color: var(--tui-accent-ink) !important;
@@ -118,8 +133,20 @@ button:disabled,
 }
 
 .auth-primary:hover:not(:disabled),
-.study-reveal:hover:not(:disabled) {
+.study-reveal:hover:not(:disabled),
+.btn-primary:hover:not(:disabled) {
   filter: brightness(1.08);
+}
+
+/* A faded accent fill loses the label; a disabled primary drops to a flat
+   raised surface with dim text instead (theme audit: scripts/check-theme-contrast.mjs). */
+.auth-primary:disabled,
+.study-reveal:disabled,
+.btn-primary:disabled {
+  opacity: 1;
+  background: var(--tui-raised) !important;
+  border-color: var(--tui-border-subtle) !important;
+  color: var(--tui-dim) !important;
 }
 
 .browse-btn-danger,
@@ -154,7 +181,7 @@ input::placeholder {
 
 input:hover:not(:disabled),
 select:hover:not(:disabled) {
-  border-color: var(--tui-border-strong);
+  border-color: var(--tui-dim);
 }
 
 input:disabled {
@@ -891,10 +918,10 @@ select:focus-visible {
   stroke-width: 1;
 }
 
-.heat-1 { fill: color-mix(in srgb, var(--tui-accent) 28%, var(--tui-surface-2)); }
-.heat-2 { fill: color-mix(in srgb, var(--tui-accent) 50%, var(--tui-surface-2)); }
-.heat-3 { fill: color-mix(in srgb, var(--tui-accent) 75%, var(--tui-surface-2)); }
-.heat-4 { fill: var(--tui-accent); }
+.heat-1 { fill: var(--tui-heat-1); }
+.heat-2 { fill: var(--tui-heat-2); }
+.heat-3 { fill: var(--tui-heat-3); }
+.heat-4 { fill: var(--tui-heat-4); }
 
 .heat-key {
   display: inline-block;
@@ -907,10 +934,10 @@ select:focus-visible {
   background: var(--tui-surface-2);
 }
 
-.heat-key.heat-1 { background: color-mix(in srgb, var(--tui-accent) 28%, var(--tui-surface-2)); }
-.heat-key.heat-2 { background: color-mix(in srgb, var(--tui-accent) 50%, var(--tui-surface-2)); }
-.heat-key.heat-3 { background: color-mix(in srgb, var(--tui-accent) 75%, var(--tui-surface-2)); }
-.heat-key.heat-4 { background: var(--tui-accent); }
+.heat-key.heat-1 { background: var(--tui-heat-1); }
+.heat-key.heat-2 { background: var(--tui-heat-2); }
+.heat-key.heat-3 { background: var(--tui-heat-3); }
+.heat-key.heat-4 { background: var(--tui-heat-4); }
 
 .forecast-bar {
   fill: var(--tui-accent);
@@ -1841,4 +1868,343 @@ select:focus-visible {
   .palette-option {
     min-height: 2.75rem;
   }
+}
+
+/* ==========================================================================
+   States: empty / loading / error panels, dialogs and overflow handling.
+   Markup: frontend/src/screens/state.rs (StatePanel).
+   ========================================================================== */
+
+.state-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  margin: 0 0 1rem;
+  padding: 2.5rem 1.5rem;
+  text-align: center;
+  background: var(--tui-surface);
+  border: 1px solid var(--tui-border-subtle);
+  border-radius: var(--tui-radius);
+}
+
+/* Inside a pane that already has a border: no second card. */
+.state-panel.state-flat {
+  align-items: flex-start;
+  margin: 0;
+  padding: 0.25rem 0;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-radius: 0;
+}
+
+.state-title {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+
+.state-flat .state-title {
+  font-size: 1rem;
+}
+
+.state-body {
+  margin: 0;
+  max-width: 34rem;
+  color: var(--tui-muted);
+  overflow-wrap: anywhere;
+}
+
+.state-query {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0.15rem 0.5rem;
+  border-radius: var(--tui-radius-sm);
+  background: var(--tui-surface-2);
+  color: var(--tui-fg);
+  font-size: 0.95rem;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
+.state-flat .state-actions {
+  justify-content: flex-start;
+  margin-top: 0.5rem;
+}
+
+.state-error {
+  border-color: color-mix(in srgb, var(--tui-bad) 45%, transparent);
+}
+
+.state-error .state-title {
+  color: var(--tui-bad);
+}
+
+.state-flat.state-error {
+  border: 0;
+}
+
+.state-loading {
+  min-height: 10rem;
+  justify-content: center;
+  color: var(--tui-dim);
+}
+
+.state-flat.state-loading {
+  min-height: 0;
+  flex-direction: row;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.state-loading .state-title {
+  font-size: 0.95rem;
+  font-weight: 400;
+  color: var(--tui-dim);
+}
+
+.state-spinner {
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  border: 2px solid var(--tui-border-strong);
+  border-top-color: var(--tui-accent);
+  border-radius: 50%;
+  animation: state-spin 0.8s linear infinite;
+}
+
+@keyframes state-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Cards advance through a loading state on every answer; only show it when the
+   wait is long enough to notice. Reduced motion drops the animation, which
+   shows the panel immediately. */
+.state-loading {
+  animation: state-reveal 0.01s linear 0.3s backwards;
+}
+
+@keyframes state-reveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.inline-alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  margin: 0.25rem 0 0.75rem;
+}
+
+.inline-alert .error {
+  margin: 0;
+}
+
+.browse-hint {
+  margin: 0 0 0.5rem;
+  font-size: 0.9rem;
+}
+
+/* ---------- study: long cards, answer separator, dialogs ---------- */
+.study-card {
+  min-width: 0;
+}
+
+.study-front img,
+.study-back img {
+  max-width: 100%;
+  height: auto;
+}
+
+.study-front pre,
+.study-back pre {
+  max-width: 100%;
+  overflow-x: auto;
+  text-align: left;
+  font-size: 0.9em;
+}
+
+.study-front.is-long,
+.study-back.is-long {
+  display: block;
+  font-size: 1.1rem;
+  line-height: 1.55;
+  text-align: left;
+}
+
+/* A back that does not repeat the front sits under it, set off by a rule. */
+.study-front + .study-back {
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--tui-border-subtle);
+}
+
+.study-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  background: rgba(3, 4, 6, 0.72);
+}
+
+.study-dialog-backdrop .study-dialog {
+  width: min(30rem, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  border-color: var(--tui-border);
+}
+
+.study-dialog h2 {
+  margin: 0 0 1rem;
+  font-size: 1.1rem;
+}
+
+.study-dialog label {
+  display: block;
+  font-size: 0.9rem;
+  color: var(--tui-dim);
+}
+
+.command-list {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.command-list button {
+  justify-content: flex-start;
+  text-align: left;
+}
+
+.offline-pack {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.offline-pack h2 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+
+.offline-pack p {
+  margin: 0;
+}
+
+.offline-pack-stale {
+  color: var(--tui-warn);
+}
+
+.offline-pack-nav {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.sync-conflicts {
+  margin: 0 0 1rem;
+}
+
+.sync-conflict {
+  margin: 0 0 0.75rem;
+  padding: 1rem;
+  background: var(--tui-surface);
+  border: 1px solid var(--tui-border-strong);
+  border-radius: var(--tui-radius);
+  overflow-wrap: anywhere;
+}
+
+/* ---------- browse: long values ---------- */
+.browse-field {
+  min-width: 0;
+}
+
+.browse-field select,
+.browse-field input {
+  max-width: 100%;
+}
+
+.col-front,
+.col-deck,
+.col-tags,
+.col-state {
+  min-width: 0;
+}
+
+/* ---------- stats: heatmap keeps a readable cell size on narrow screens ---------- */
+@media (max-width: 40rem) {
+  .stats-scroll .stats-heatmap {
+    min-width: 38rem;
+  }
+
+  .browse-row {
+    grid-template-columns: 2.75rem minmax(0, 1fr) auto;
+  }
+
+  .state-panel {
+    padding: 1.75rem 1rem;
+  }
+}
+
+/* ---------- settings: long names ---------- */
+.cred-main strong,
+.cred-main span {
+  overflow-wrap: anywhere;
+}
+
+.cred-row {
+  min-width: 0;
+}
+
+.browse-bulk[hidden] {
+  display: none;
+}
+
+.state-query {
+  max-height: 7rem;
+  overflow-y: auto;
+}
+
+/* High contrast: the tinted rating borders are too faint on black; use the full colour. */
+.tui-theme-high-contrast .study-rate {
+  border-color: var(--rate);
+}
+
+/* The heatmap runs oldest to newest; on narrow screens start scrolled to the newest weeks. */
+@media (max-width: 40rem) {
+  .stats-scroll-heat {
+    direction: rtl;
+  }
+
+  .stats-scroll-heat > * {
+    direction: ltr;
+  }
+}
+
+/* Quiet buttons are already dim; fade less so a disabled one stays legible. */
+.study-quiet:disabled {
+  opacity: 0.75;
+}
+
+.tui-theme-high-contrast .state-error:not(.state-flat),
+.tui-theme-high-contrast .browse-btn-danger,
+.tui-theme-high-contrast .browse-btn.danger {
+  border-color: var(--tui-bad);
 }

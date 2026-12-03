@@ -177,7 +177,10 @@ test.describe.serial('browse, stats and security screens', () => {
     ]) {
       await expect(page.getByRole('heading', { name, level: 2 })).toBeVisible();
     }
-    await expect(page.getByRole('img', { name: /Review heatmap/ })).toBeVisible();
+    // No review history yet: the heatmap and forecast are replaced by an explanation.
+    await expect(page.getByText('No reviews yet')).toBeVisible();
+    await expect(page.getByText('Nothing scheduled')).toBeVisible();
+    await expect(page.getByRole('img', { name: /Review heatmap/ })).toHaveCount(0);
     await expect(page.getByRole('alert')).toHaveCount(0);
     await page.getByRole('button', { name: 'Preview optimizer' }).click();
     await expect(page.getByText(/Not enough review history yet/)).toBeVisible();

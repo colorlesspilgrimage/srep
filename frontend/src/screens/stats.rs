@@ -8,6 +8,7 @@
 use leptos::{prelude::*, task::spawn_local};
 use serde::{de::DeserializeOwned, Deserialize};
 
+use super::state::{StateKind, StatePanel};
 use crate::api::{self, ApiError};
 
 #[derive(Clone)]
@@ -17,18 +18,56 @@ enum Load<T> {
     Failed(String),
 }
 
-fn fetch<T>(path: &'static str) -> RwSignal<Load<T>>
+/// A GET that can be repeated: the state a panel renders plus the request that
+/// fills it, so every panel can offer Retry on its own.
+struct Fetched<T: Send + Sync + 'static> {
+    state: RwSignal<Load<T>>,
+    path: &'static str,
+}
+
+impl<T: Send + Sync + 'static> Clone for Fetched<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T: Send + Sync + 'static> Copy for Fetched<T> {}
+
+impl<T> Fetched<T>
 where
     T: DeserializeOwned + Send + Sync + 'static,
 {
-    let state = RwSignal::new(Load::Loading);
-    spawn_local(async move {
-        state.set(match api::get_json::<T>(path).await {
-            Ok(value) => Load::Ready(value),
-            Err(ApiError { status, .. }) => Load::Failed(format!("HTTP {status}")),
+    fn load(self) {
+        self.state.set(Load::Loading);
+        spawn_local(async move {
+            self.state.set(match api::get_json::<T>(self.path).await {
+                Ok(value) => Load::Ready(value),
+                Err(ApiError { status, .. }) => Load::Failed(format!("HTTP {status}")),
+            });
         });
-    });
-    state
+    }
+}
+
+fn fetch<T>(path: &'static str) -> Fetched<T>
+where
+    T: DeserializeOwned + Send + Sync + 'static,
+{
+    let fetched = Fetched {
+        state: RwSignal::new(Load::Loading),
+        path,
+    };
+    fetched.load();
+    fetched
+}
+
+/// A "nothing to chart yet" message in place of a blank chart.
+fn empty_chart(title: &'static str, body: &'static str) -> AnyView {
+    view! {
+        <StatePanel kind=StateKind::Empty title=title flat=true>
+            <p class="state-body">{body}</p>
+        </StatePanel>
+    }
+    .into_any()
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -162,19 +201,33 @@ fn plural(count: u32, one: &str, many: &str) -> String {
 }
 
 /// A titled panel that shows loading / error / content.
-fn panel<T, F>(title: &'static str, state: RwSignal<Load<T>>, render: F) -> impl IntoView
+fn panel<T, F>(title: &'static str, fetched: Fetched<T>, render: F) -> impl IntoView
 where
-    T: Clone + Send + Sync + 'static,
+    T: DeserializeOwned + Clone + Send + Sync + 'static,
     F: Fn(T) -> AnyView + Send + Sync + 'static,
 {
     view! {
         <section class="settings-pane stats-panel" aria-label=title>
             <h2>{title}</h2>
-            {move || match state.get() {
-                Load::Loading => view! { <p class="tui-dim">"Loading…"</p> }.into_any(),
+            {move || match fetched.state.get() {
+                Load::Loading => {
+                    view! { <StatePanel kind=StateKind::Loading title="Loading…" flat=true /> }
+                        .into_any()
+                }
                 Load::Failed(why) => view! {
-                    <p class="error" role="alert">{format!("Could not load {title}: {why}")}</p>
-                }.into_any(),
+                    <StatePanel
+                        kind=StateKind::Error
+                        title=format!("Could not load {title}: {why}")
+                        flat=true
+                    >
+                        <div class="state-actions">
+                            <button type="button" class="browse-btn" on:click=move |_| fetched.load()>
+                                "Retry"
+                            </button>
+                        </div>
+                    </StatePanel>
+                }
+                .into_any(),
                 Load::Ready(value) => render(value),
             }}
         </section>
@@ -210,8 +263,12 @@ fn streak_view(reply: StreakReply) -> AnyView {
 
 fn retention_view(reply: RetentionReply) -> AnyView {
     let r = reply.retention;
-    let desired = r.desired.clamp(0.0, 1.0);
-    match r.true_retention {
+    let desired = if r.desired.is_finite() {
+        r.desired.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    match r.true_retention.filter(|value| value.is_finite()) {
         None => view! {
             <p class="tui-dim">
                 {format!("No review-state answers yet. Desired retention is {}.", pct(desired))}
@@ -260,8 +317,17 @@ fn heatmap_view(reply: HeatmapReply) -> AnyView {
     let total: u32 = cells.iter().map(|c| c.count).sum();
     let max = cells.iter().map(|c| c.count).max().unwrap_or(0).max(1);
     let Some(first) = cells.first() else {
-        return view! { <p class="tui-dim">"No data."</p> }.into_any();
+        return empty_chart(
+            "No review history yet",
+            "Your daily activity appears here after you answer cards on the Study screen.",
+        );
     };
+    if total == 0 {
+        return empty_chart(
+            "No reviews yet",
+            "Your daily activity appears here after you answer cards on the Study screen.",
+        );
+    }
     // Column = week; row = weekday (Monday = 0). 1970-01-01 was a Thursday.
     let offset = (first.day_number + 3).rem_euclid(7);
     let weeks = (cells.len() as i64 + offset + 6) / 7;
@@ -298,7 +364,7 @@ fn heatmap_view(reply: HeatmapReply) -> AnyView {
         })
         .collect_view();
     view! {
-        <div class="stats-scroll">
+        <div class="stats-scroll stats-scroll-heat">
             <svg class="stats-heatmap" role="img" aria-label=label
                 viewBox=format!("0 0 {width} {height}") width=width height=height>
                 {rects}
@@ -317,8 +383,11 @@ fn forecast_view(reply: ForecastReply) -> AnyView {
     let days = reply.days;
     let max = days.iter().map(|d| d.due).max().unwrap_or(0).max(1);
     let total: u32 = days.iter().map(|d| d.due).sum();
-    if days.is_empty() {
-        return view! { <p class="tui-dim">"No data."</p> }.into_any();
+    if days.is_empty() || total == 0 {
+        return empty_chart(
+            "Nothing scheduled",
+            "No reviews are due in the next 30 days. Cards you have not studied yet are scheduled after their first answer.",
+        );
     }
     let bar = 14i64;
     let step = bar + 4;
@@ -396,6 +465,12 @@ fn distribution_view(reply: DistributionReply) -> AnyView {
         .into_iter()
         .map(|b| (b.label, b.count))
         .collect();
+    if states.iter().chain(buckets.iter()).all(|(_, n)| *n == 0) {
+        return empty_chart(
+            "No cards yet",
+            "Card states and review intervals appear here once the library has cards.",
+        );
+    }
     view! {
         <h3>"Card states"</h3>
         {bars_view("Cards by state", states)}
@@ -437,7 +512,7 @@ fn optimizer_view() -> impl IntoView {
     let state = RwSignal::new(OptimizerState::Idle);
 
     Effect::new(move |_| {
-        if let Load::Ready(reply) = presets.get() {
+        if let Load::Ready(reply) = presets.state.get() {
             if preset_id.get_untracked().is_empty() {
                 if let Some(first) = reply.presets.first() {
                     preset_id.set(first.id.clone());
@@ -511,9 +586,17 @@ fn optimizer_view() -> impl IntoView {
                 "Trains scheduler parameters from your own review history and shows how they compare "
                 "with the ones in use before anything changes. Lower log loss and RMSE mean better predictions."
             </p>
-            {move || match presets.get() {
-                Load::Loading => view! { <p class="tui-dim">"Loading presets…"</p> }.into_any(),
-                Load::Failed(why) => view! { <p class="error" role="alert">{format!("Could not load presets: {why}")}</p> }.into_any(),
+            {move || match presets.state.get() {
+                Load::Loading => view! { <StatePanel kind=StateKind::Loading title="Loading presets…" flat=true /> }.into_any(),
+                Load::Failed(why) => view! {
+                    <StatePanel kind=StateKind::Error title=format!("Could not load presets: {why}") flat=true>
+                        <div class="state-actions">
+                            <button type="button" class="browse-btn" on:click=move |_| presets.load()>
+                                "Retry"
+                            </button>
+                        </div>
+                    </StatePanel>
+                }.into_any(),
                 Load::Ready(reply) => view! {
                     <div class="stats-optimizer-controls">
                         <label class="browse-field">

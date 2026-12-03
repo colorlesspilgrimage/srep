@@ -251,7 +251,7 @@ test.describe.serial('browse screen', () => {
     await expect(dataRows().first()).toContainText('perro');
     await expect(dataRows().first()).toContainText('4');
     await search('is:suspended');
-    await expect(page.getByText('No cards.')).toBeVisible();
+    await expect(page.getByText('No cards match')).toBeVisible();
     await search('prop:lapses!');
     await expect(page.getByRole('alert')).toHaveText('The search is not valid.');
     const seen: string[] = [];
@@ -372,7 +372,7 @@ test.describe.serial('browse screen', () => {
     await page.keyboard.press('Enter');
     await expect(dialog()).toBeHidden();
     await search('tag:pets');
-    await expect(page.getByText('No cards.')).toBeVisible();
+    await expect(page.getByText('No cards match')).toBeVisible();
   });
 
   test('Open Browse goes to the browse page', async () => {

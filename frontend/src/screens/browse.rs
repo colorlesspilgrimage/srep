@@ -13,6 +13,7 @@ use serde_json::json;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{HtmlElement, KeyboardEvent};
 
+use super::state::{StateKind, StatePanel};
 use crate::api::{self, ApiError};
 
 const PAGE_SIZE: usize = 50;
@@ -66,7 +67,12 @@ struct Signals {
     tag_text: RwSignal<String>,
     loading: RwSignal<bool>,
     bad_query: RwSignal<bool>,
+    /// Bulk-action and form errors (not retryable as a group).
     error: RwSignal<Option<String>>,
+    /// The last page request failed; Retry repeats `last_query`.
+    load_error: RwSignal<Option<String>>,
+    /// The query the table currently reflects (not the text being typed).
+    last_query: RwSignal<String>,
     status: RwSignal<String>,
     busy: RwSignal<bool>,
     delete_open: RwSignal<bool>,
@@ -85,9 +91,11 @@ impl Signals {
             decks: RwSignal::new(Vec::new()),
             deck_choice: RwSignal::new(String::new()),
             tag_text: RwSignal::new(String::new()),
-            loading: RwSignal::new(false),
+            loading: RwSignal::new(true),
             bad_query: RwSignal::new(false),
             error: RwSignal::new(None),
+            load_error: RwSignal::new(None),
+            last_query: RwSignal::new(String::new()),
             status: RwSignal::new(String::new()),
             busy: RwSignal::new(false),
             delete_open: RwSignal::new(false),
@@ -114,6 +122,9 @@ fn load(signals: Signals, query: String, cursor: Option<String>) {
     signals.serial.set(serial);
     signals.loading.set(true);
     let append = cursor.is_some();
+    if !append {
+        signals.last_query.set(query.clone());
+    }
     spawn_local(async move {
         let result = api::get_json::<BrowseReply>(&browse_url(&query, cursor.as_deref())).await;
         if signals.serial.get_untracked() != serial {
@@ -124,6 +135,7 @@ fn load(signals: Signals, query: String, cursor: Option<String>) {
             Ok(reply) => {
                 signals.bad_query.set(false);
                 signals.error.set(None);
+                signals.load_error.set(None);
                 signals.next_cursor.set(reply.next_cursor);
                 if append {
                     signals.rows.update(|rows| rows.extend(reply.rows));
@@ -142,6 +154,7 @@ fn load(signals: Signals, query: String, cursor: Option<String>) {
             Err(ApiError { status: 400, .. }) => {
                 signals.bad_query.set(true);
                 signals.error.set(None);
+                signals.load_error.set(None);
                 if !append {
                     signals.rows.set(Vec::new());
                     signals.next_cursor.set(None);
@@ -150,7 +163,7 @@ fn load(signals: Signals, query: String, cursor: Option<String>) {
             Err(ApiError { status, .. }) => {
                 signals.bad_query.set(false);
                 signals
-                    .error
+                    .load_error
                     .set(Some(format!("Could not load cards (HTTP {status}).")));
             }
         }
@@ -200,6 +213,19 @@ fn run_bulk(signals: Signals, path: &'static str, body: serde_json::Value, done:
 
 fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
+}
+
+/// Repeats the request that produced the table (first page).
+fn retry_load(signals: Signals) {
+    signals.load_error.set(None);
+    load(signals, signals.last_query.get_untracked(), None);
+}
+
+/// Empties the search box and shows every card again.
+fn clear_search(signals: Signals) {
+    signals.query.set(String::new());
+    signals.status.set(String::new());
+    load(signals, String::new(), None);
 }
 
 fn format_due(row: &BrowseRow) -> String {
@@ -452,17 +478,37 @@ pub fn BrowseScreen() -> impl IntoView {
 
             {move || {
                 signals.bad_query.get().then(|| {
-                    view! { <p class="error" role="alert">"The search is not valid."</p> }
+                    view! {
+                        <p class="error" role="alert">"The search is not valid."</p>
+                        <p class="tui-dim browse-hint">
+                            "Filters are deck:Name, tag:name, is:due, is:new, is:suspended and prop:lapses>3. Quote phrases that contain spaces."
+                        </p>
+                    }
                 })
             }}
             {move || {
                 signals.error.get().map(|msg| view! { <p class="error" role="alert">{msg}</p> })
             }}
+            {move || {
+                // With rows on screen a failed reload is a banner; with none it
+                // replaces the empty table (below).
+                let rows_present = signals.rows.with(|rows| !rows.is_empty());
+                signals.load_error.get().filter(|_| rows_present).map(|msg| {
+                    view! {
+                        <div class="inline-alert">
+                            <p class="error" role="alert">{msg}</p>
+                            <button type="button" class="browse-btn" on:click=move |_| retry_load(signals)>
+                                "Retry"
+                            </button>
+                        </div>
+                    }
+                })
+            }}
             <p class="tui-dim browse-status" role="status" aria-live="polite">
                 {move || signals.status.get()}
             </p>
 
-            <div class="browse-bulk" role="group" aria-label="Bulk actions">
+            <div class="browse-bulk" role="group" aria-label="Bulk actions" hidden=move || signals.rows.with(Vec::is_empty)>
                 <p class="tui-dim browse-selected" aria-live="polite">
                     {move || {
                         let n = selected_count();
@@ -536,7 +582,7 @@ pub fn BrowseScreen() -> impl IntoView {
                 </div>
             </div>
 
-            <div class="browse-grid-wrap">
+            <div class="browse-grid-wrap" hidden=move || signals.rows.with(Vec::is_empty)>
                 <div
                     class="browse-grid"
                     role="grid"
@@ -614,12 +660,12 @@ pub fn BrowseScreen() -> impl IntoView {
                                             on:change=move |ev| toggle(signals, &check_id, event_target_checked(&ev))
                                         />
                                     </span>
-                                    <span role="gridcell" class="col-front">{row.front_text.clone()}</span>
-                                    <span role="gridcell" class="col-deck">{row.deck_path.clone()}</span>
+                                    <span role="gridcell" class="col-front" title=row.front_text.clone()>{row.front_text.clone()}</span>
+                                    <span role="gridcell" class="col-deck" title=row.deck_path.clone()>{row.deck_path.clone()}</span>
                                     <span role="gridcell" class="col-state">{row.state.clone()}</span>
                                     <span role="gridcell" class="col-due">{due}</span>
                                     <span role="gridcell" class="col-lapses">{row.lapses.to_string()}</span>
-                                    <span role="gridcell" class="col-tags">{tags}</span>
+                                    <span role="gridcell" class="col-tags" title=tags.clone()>{tags.clone()}</span>
                                 </div>
                             }
                         }
@@ -628,11 +674,66 @@ pub fn BrowseScreen() -> impl IntoView {
             </div>
 
             {move || {
-                (!signals.loading.get() && signals.rows.with(Vec::is_empty) && !signals.bad_query.get()
-                    && signals.error.get().is_none())
-                    .then(|| view! { <p class="tui-dim">"No cards."</p> })
+                let empty = signals.rows.with(Vec::is_empty);
+                if !empty {
+                    return signals
+                        .loading
+                        .get()
+                        .then(|| view! { <p class="tui-dim">"Loading…"</p> }.into_any());
+                }
+                if signals.loading.get() {
+                    return Some(
+                        view! { <StatePanel kind=StateKind::Loading title="Loading cards…" /> }
+                            .into_any(),
+                    );
+                }
+                if signals.load_error.get().is_some() {
+                    return Some(
+                        view! {
+                            <StatePanel kind=StateKind::Error title="Cards could not be loaded">
+                                <p class="state-body">{move || signals.load_error.get()}</p>
+                                <div class="state-actions">
+                                    <button type="button" class="browse-btn btn-primary"
+                                        on:click=move |_| retry_load(signals)>
+                                        "Retry"
+                                    </button>
+                                </div>
+                            </StatePanel>
+                        }
+                        .into_any(),
+                    );
+                }
+                if signals.bad_query.get() {
+                    return None;
+                }
+                let query = signals.last_query.get();
+                Some(if query.trim().is_empty() {
+                    view! {
+                        <StatePanel kind=StateKind::Empty title="No cards yet">
+                            <p class="state-body">
+                                "Cards show up here once you add notes or import a package."
+                            </p>
+                        </StatePanel>
+                    }
+                    .into_any()
+                } else {
+                    view! {
+                        <StatePanel kind=StateKind::Empty title="No cards match">
+                            <p class="state-body"><code class="state-query">{query}</code></p>
+                            <p class="state-body">
+                                "Check the spelling, or search plain words from the front of a card. Filters: deck:, tag:, is:due, is:new, is:suspended, prop:lapses>3."
+                            </p>
+                            <div class="state-actions">
+                                <button type="button" class="browse-btn btn-primary"
+                                    on:click=move |_| clear_search(signals)>
+                                    "Clear search"
+                                </button>
+                            </div>
+                        </StatePanel>
+                    }
+                    .into_any()
+                })
             }}
-            {move || signals.loading.get().then(|| view! { <p class="tui-dim">"Loading…"</p> })}
             {move || {
                 signals.next_cursor.get().map(|cursor| {
                     view! {
