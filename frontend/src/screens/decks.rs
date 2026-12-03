@@ -1,13 +1,11 @@
 use std::collections::HashMap;
 
 use leptos::prelude::*;
+use leptos_router::components::A;
 use serde::Deserialize;
 use wasm_bindgen_futures::spawn_local;
 
 use crate::api::{self, ApiError};
-
-const IMPORT_GUIDE: &str =
-    "https://github.com/colorlesspilgrimage/srep/blob/main/docs/import-export.md";
 
 #[derive(Debug, Clone, Deserialize)]
 struct DeckRow {
@@ -236,16 +234,11 @@ pub fn DecksHome() -> impl IntoView {
                         <div class="deck-state deck-state-empty" role="status">
                             <h2 class="deck-state-title">"No decks yet"</h2>
                             <p class="deck-state-text">
-                                "Your decks and their due counts will show up here. Import an Anki package (.apkg) or a CSV/TSV file to get started, or create a deck through the API."
+                                "Your decks and their due counts will show up here. Import an Anki package (.apkg) or a CSV/TSV file to get started."
                             </p>
-                            <a
-                                class="deck-state-link"
-                                href=IMPORT_GUIDE
-                                target="_blank"
-                                rel="noopener noreferrer"
-                            >
-                                "Read the import guide"
-                            </a>
+                            <A href="/settings" attr:class="deck-state-link">
+                                "Import in Settings → Data"
+                            </A>
                         </div>
                     }
                     .into_any()

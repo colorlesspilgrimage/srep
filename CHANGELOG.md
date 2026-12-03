@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Redesigned web UI: darker flat theme with a single teal accent, one grey family and one radius scale; light and high-contrast themes follow the same tokens (`scripts/check-theme-contrast.mjs` checks 213 text, accent, border and focus pairs). The primary navigation becomes a bottom tab bar on phones. An empty `#root` no longer pushes the app a viewport down.
+- Decks: `GET /api/decks/counts` returns real new, learning and due counts per deck, rolled up over subdecks and honouring the daily limits and day rollover (previously `{"counts": {}}`). The deck list shows them, plus loading, empty, error and overflow states.
+- Study, Browse, Stats and Settings: empty, loading, error and overflow states. The answer side no longer shows the question twice when the card back already repeats it.
+- Settings → Data: export (srep archive, Anki package, CSV, TSV, plain text) and import with a dry-run preview. Backup and restore stay on the CLI, and the pane shows the commands.
+- Settings → Security: add a passkey or security key, and regenerate recovery codes (`POST /api/auth/recovery/regenerate`, which replaces the whole set in one transaction and shows the new codes once).
+- Command palette (Ctrl/Cmd+K, or the topbar button): go to a screen, switch theme, study a deck, search cards, log out. On Study, Ctrl+K stays with the study commands. Browse now applies a new `?q=` on the same screen without a page load, and the empty deck list links to Settings → Data.
+
 - Fix passkey setup, login, sessions, API tokens and pairing on Postgres: ids are `text` columns but were bound and decoded as `uuid`, and `app_settings.value` / credential `transports` (`jsonb`) were bound as text, so `srep reset-auth` and the browser setup flow failed. `AuthStore` now has a round-trip test that runs on both SQLite and Postgres, and the `auth-ui` e2e runs on both CI databases.
 - Leptos UI: working WebAuthn setup (passkey or security key, one-time recovery codes), passkey login, security-key login and recovery-code login. The signed-in shell now redirects guests to `/setup` or `/login`.
 - Import/export is now real (it previously returned canned data): native lossless archives with review history and media, Anki `.apkg` import (legacy and zstd packages) and export, CSV/TSV import with column mapping, and CSV/TSV/plain-text export, with an exact dry-run report. See `docs/import-export.md`.

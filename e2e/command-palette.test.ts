@@ -293,12 +293,18 @@ test.describe.serial('command palette', () => {
     await expect(search).toHaveValue('gato');
     await expect(page.getByText('gato').first()).toBeVisible();
 
-    // Same screen, new query: the palette applies it.
+    // Same screen, new query: applied in place, without a page load.
+    await page.evaluate(() => {
+      (window as unknown as { __softNav: number }).__softNav = 1;
+    });
     await openWithKeyboard();
     await box().fill('tag:none');
     await option(/^Browse: search cards for/).click();
     await expect(page).toHaveURL(/\/browse\?q=tag%3Anone$/);
     await expect(page.locator('.browse-search input').first()).toHaveValue('tag:none');
+    expect(
+      await page.evaluate(() => (window as unknown as { __softNav?: number }).__softNav),
+    ).toBe(1);
   });
 
   test('on the study screen Ctrl+K stays with the study commands', async () => {
