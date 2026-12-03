@@ -1630,3 +1630,215 @@ select:focus-visible {
     min-height: 2.75rem;
   }
 }
+
+
+/* ==========================================================================
+   Command palette (Ctrl/Cmd+K). Self-contained block: topbar trigger + dialog.
+   ========================================================================== */
+
+.palette-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-left: auto;
+  min-height: 2.25rem;
+  padding: 0.3rem 0.5rem 0.3rem 0.75rem;
+  font-size: 0.9rem;
+  color: var(--tui-dim);
+  background: var(--tui-surface);
+  border-color: var(--tui-border-subtle);
+}
+
+.palette-trigger:hover:not(:disabled) {
+  color: var(--tui-fg);
+}
+
+.palette-trigger-icon {
+  flex: none;
+}
+
+.palette-trigger-short {
+  display: none;
+}
+
+.palette-kbd {
+  font: inherit;
+  font-size: 0.75rem;
+  line-height: 1;
+  padding: 0.2rem 0.4rem;
+  color: var(--tui-dim);
+  background: var(--tui-surface-2);
+  border: 1px solid var(--tui-border-subtle);
+  border-radius: var(--tui-radius-sm);
+}
+
+.palette-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: start center;
+  padding: min(14dvh, 6rem) 1rem 1rem;
+  background: rgba(3, 4, 6, 0.72);
+  animation: palette-fade 0.12s ease-out;
+}
+
+.palette-backdrop[hidden] {
+  display: none;
+}
+
+.palette {
+  display: flex;
+  flex-direction: column;
+  width: min(36rem, 100%);
+  max-height: min(32rem, calc(100dvh - 2rem));
+  background: var(--tui-surface);
+  color: var(--tui-fg);
+  border: 1px solid var(--tui-border-strong);
+  border-radius: var(--tui-radius);
+  overflow: hidden;
+  animation: palette-rise 0.12s ease-out;
+}
+
+.palette-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  border-bottom: 1px solid var(--tui-border-subtle);
+}
+
+.palette-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 1rem;
+}
+
+.palette-close {
+  flex: none;
+  min-height: 2.5rem;
+  padding: 0.4rem 0.6rem;
+  font-size: 0.75rem;
+  color: var(--tui-dim);
+}
+
+.palette-list {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0.375rem;
+  list-style: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.palette-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  min-height: 2.5rem;
+  padding: 0.4rem 0.75rem;
+  border-radius: var(--tui-radius-sm);
+  cursor: pointer;
+}
+
+.palette-option.is-active {
+  background: var(--tui-selection);
+  box-shadow: inset 2px 0 0 var(--tui-accent);
+}
+
+.palette-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.palette-hit {
+  color: var(--tui-accent);
+  background: none;
+  font-weight: 600;
+}
+
+.palette-tag {
+  flex: none;
+  font-size: 0.75rem;
+  color: var(--tui-dim);
+}
+
+.palette-empty,
+.palette-note {
+  margin: 0;
+  padding: 0.6rem 1.1rem;
+  font-size: 0.9rem;
+  color: var(--tui-dim);
+}
+
+.palette-note {
+  border-top: 1px solid var(--tui-border-subtle);
+}
+
+.palette-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.5rem 1.1rem;
+  font-size: 0.8rem;
+  color: var(--tui-dim);
+  background: var(--tui-surface-2);
+  border-top: 1px solid var(--tui-border-subtle);
+}
+
+@keyframes palette-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes palette-rise {
+  from {
+    opacity: 0;
+    transform: translateY(-0.5rem);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .palette-backdrop,
+  .palette {
+    animation: none;
+  }
+}
+
+@media (max-width: 40rem) {
+  .palette-trigger {
+    min-height: 2.75rem;
+    padding: 0.3rem 0.75rem;
+  }
+
+  .palette-trigger-long,
+  .palette-kbd,
+  .palette-keys {
+    display: none;
+  }
+
+  .palette-trigger-short {
+    display: inline;
+  }
+
+  .palette-backdrop {
+    padding: 0.75rem;
+  }
+
+  .palette {
+    max-height: calc(100dvh - 1.5rem);
+  }
+
+  .palette-input,
+  .palette-close {
+    min-height: 2.75rem;
+  }
+
+  .palette-option {
+    min-height: 2.75rem;
+  }
+}
