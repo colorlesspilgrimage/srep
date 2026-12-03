@@ -630,6 +630,39 @@ impl<'a> AuthStore<'a> {
         Ok(vec![])
     }
 
+    /// Replace every recovery code (used or not) with `codes` in one
+    /// transaction, so the old set stops working the moment the new one exists.
+    pub async fn replace_recovery_codes(&self, codes: &[RecoveryRow]) -> Result<()> {
+        if let Some(pool) = self.sqlite {
+            let mut tx = pool.begin().await?;
+            sqlx::query("DELETE FROM auth_recovery")
+                .execute(&mut *tx)
+                .await?;
+            for row in codes {
+                sqlx::query("INSERT INTO auth_recovery (id, code_hash) VALUES (?, ?)")
+                    .bind(row.id.to_string())
+                    .bind(&row.code_hash)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
+        } else if let Some(pool) = self.postgres {
+            let mut tx = pool.begin().await?;
+            sqlx::query("DELETE FROM auth_recovery")
+                .execute(&mut *tx)
+                .await?;
+            for row in codes {
+                sqlx::query("INSERT INTO auth_recovery (id, code_hash) VALUES ($1, $2)")
+                    .bind(row.id.to_string())
+                    .bind(&row.code_hash)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
+        }
+        Ok(())
+    }
+
     pub async fn consume_recovery(&self, id: Uuid, now: i64) -> Result<bool> {
         if let Some(pool) = self.sqlite {
             let r = sqlx::query(

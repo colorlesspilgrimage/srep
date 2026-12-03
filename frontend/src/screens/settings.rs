@@ -6,9 +6,12 @@ use crate::{
     themes::{self, ThemeHandle, THEME_IDS},
 };
 
+mod browser_io;
+mod data;
 mod pair_app;
 mod security;
 
+use data::DataPane;
 use pair_app::PairAppPane;
 use security::SecurityPane;
 
@@ -155,6 +158,7 @@ pub fn SettingsScreen() -> impl IntoView {
             </div>
             <SecurityPane />
             <PairAppPane />
+            <DataPane />
         </section>
     }
 }

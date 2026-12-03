@@ -16,6 +16,7 @@ security:
 tags:
   - name: pairing
   - name: tokens
+  - name: recovery
   - name: study
   - name: decks
   - name: browse
@@ -106,6 +107,46 @@ paths:
                         type: string
                       code:
                         type: string
+
+  /api/auth/recovery/regenerate:
+    post:
+      tags: [recovery]
+      summary: Replace the recovery codes (web UI; cookie session)
+      description: |
+        Requires the first-party browser session with its CSRF header and a
+        matching `Origin`, not a Bearer token. Generates ten new single-use
+        recovery codes and returns them in plain text exactly once; only
+        their scrypt hashes are stored. Every earlier code, used or not, stops
+        working in the same transaction. Counts against the same per-client
+        rate limit as the other authentication calls.
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: The new codes (shown once)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [recoveryCodes]
+                properties:
+                  recoveryCodes:
+                    type: array
+                    minItems: 10
+                    maxItems: 10
+                    items:
+                      type: string
+                      description: XXXXX-XXXXX Crockford base32
+        '401':
+          description: No browser session
+        '403':
+          description: Missing or wrong CSRF token, or foreign origin
+        '429':
+          description: Rate limited
 
   /api/auth/tokens:
     get:

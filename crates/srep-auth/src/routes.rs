@@ -29,6 +29,8 @@ use crate::webauthn_ops::{
     transports_from_registration,
 };
 
+const RECOVERY_CODE_COUNT: usize = 10;
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/auth/status", get(auth_status))
@@ -40,6 +42,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/auth/login/verify", post(login_verify))
         .route("/api/auth/recovery", get(recovery_status))
         .route("/api/auth/recovery/login", post(recovery_login))
+        .route("/api/auth/recovery/regenerate", post(recovery_regenerate))
         .route("/api/auth/credentials", get(list_credentials))
         .route("/api/auth/credentials/options", post(credentials_options))
         .route("/api/auth/credentials/verify", post(credentials_verify))
@@ -288,7 +291,7 @@ async fn setup_verify(
     };
     let transports = transports_from_registration(&body.response);
     let cred = row_from_passkey(&passkey, &body.kind, &nick, now_ms(), transports);
-    let recovery_codes = generate_recovery_codes(10);
+    let recovery_codes = generate_recovery_codes(RECOVERY_CODE_COUNT);
     let recovery_hashes: Vec<RecoveryRow> = recovery_codes
         .iter()
         .filter_map(|code| {
@@ -521,6 +524,49 @@ async fn recovery_login(
         })),
     )
         .into_response()
+}
+
+/// Replace the recovery codes with a fresh set of ten. The plaintext codes are
+/// returned once; only their scrypt hashes are stored, and every earlier code
+/// (used or not) stops working. Needs a session (the middleware enforces the
+/// origin and CSRF checks for it like any other mutating call).
+async fn recovery_regenerate(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    req_auth: Option<axum::Extension<RequestAuth>>,
+) -> impl IntoResponse {
+    if !require_session(req_auth) {
+        return error_response(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    if let Some(r) = check_auth_attempts(&state, &headers) {
+        return r;
+    }
+    // scrypt is deliberately slow: keep it off the async workers.
+    let generated = tokio::task::spawn_blocking(|| {
+        let codes = generate_recovery_codes(RECOVERY_CODE_COUNT);
+        let rows: Vec<RecoveryRow> = codes
+            .iter()
+            .filter_map(|code| {
+                Some(RecoveryRow {
+                    id: Uuid::new_v4(),
+                    code_hash: hash_recovery_code(code)?,
+                })
+            })
+            .collect();
+        (codes, rows)
+    })
+    .await;
+    let Ok((codes, rows)) = generated else {
+        return error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal_error");
+    };
+    if rows.len() != codes.len() {
+        return error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal_error");
+    }
+    if let Err(e) = state.auth_store().replace_recovery_codes(&rows).await {
+        tracing::error!(error = %e, "regenerate recovery codes failed");
+        return error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal_error");
+    }
+    Json(json!({ "recoveryCodes": codes })).into_response()
 }
 
 fn require_session(req_auth: Option<axum::Extension<RequestAuth>>) -> bool {
