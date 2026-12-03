@@ -5,6 +5,7 @@ use wasm_bindgen::prelude::*;
 
 mod api;
 mod offline_pack;
+mod palette;
 mod repository;
 mod sanitize;
 mod screens;
@@ -108,6 +109,7 @@ pub fn hydrate() {
 #[component]
 fn App() -> impl IntoView {
     provide_context(ThemeHandle::new(themes::theme_from_storage()));
+    palette::PaletteHandle::provide();
 
     view! {
         <Router>

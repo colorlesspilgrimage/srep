@@ -2,6 +2,7 @@ use leptos::prelude::*;
 use leptos_router::components::A;
 use leptos_router::hooks::use_location;
 
+use crate::palette::{PaletteHost, PaletteTrigger};
 use crate::screens::AuthGate;
 use crate::themes::{self, ThemeHandle};
 
@@ -75,9 +76,13 @@ pub fn AppShell(children: ChildrenFn) -> impl IntoView {
                         })
                         .collect_view()}
                 </nav>
+                <PaletteTrigger />
             </header>
             <div class="app-main">
-                <AuthGate>{children()}</AuthGate>
+                <AuthGate>
+                    <PaletteHost />
+                    {children()}
+                </AuthGate>
             </div>
             <footer class="app-status">
                 <span class="tui-eyebrow">{mode}</span>
