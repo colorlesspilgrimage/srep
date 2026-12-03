@@ -541,8 +541,11 @@ paths:
       tags: [import-export]
       summary: Preview an import (nothing is written)
       description: |
-        Upload a file as the raw request body (at most `SREP_IMPORT_MAX_BYTES`).
-        The server detects the format (`native` srep archive, Anki `.apkg`,
+        Upload a file as the raw request body (at most `SREP_IMPORT_MAX_BYTES`,
+        200 MiB by default). The body is streamed to a temporary file on the
+        server (`SREP_IMPORT_TMP_DIR`), never buffered in memory, and that
+        file is kept until the preview's token is applied, discarded or
+        expires, so applying does not upload it again. The server detects the format (`native` srep archive, Anki `.apkg`,
         `csv`, `tsv`) or you can force it with `format`. The import runs inside
         a transaction that is rolled back, so the report is exact: it already
         accounts for duplicate notes (matched by GUID, or by first field for
@@ -605,13 +608,17 @@ paths:
                   report:
                     $ref: '#/components/schemas/ImportReport'
         '400':
-          description: "`unknown_format`, `empty_file`, `deck_required`, `no_field_columns`, `unknown_column`"
+          description: "`unknown_format`, `empty_file`, `deck_required`, `no_field_columns`, `unknown_column`, `upload_interrupted`"
         '401':
           description: Not authenticated
         '404':
           description: "`deck_not_found` or `note_type_not_found`"
         '413':
-          description: Upload exceeds `SREP_IMPORT_MAX_BYTES`
+          description: |
+            Upload exceeds `SREP_IMPORT_MAX_BYTES` (`payload_too_large`). A
+            `Content-Length` over the limit is refused before any of the body
+            is read; without one the upload is stopped once it crosses the
+            limit. Nothing is kept either way.
         '422':
           description: "`invalid_archive`, `invalid_collection`, `unsupported_version`, `invalid_encoding`"
 
@@ -620,8 +627,13 @@ paths:
       tags: [import-export]
       summary: Apply a previewed import
       description: |
-        Re-runs the previewed import for real in a single transaction. Tokens
-        are single use and expire after 30 minutes (or when the server
+        Re-runs the previewed import for real from the upload the server kept
+        (the file is not sent again). Media files are verified and written
+        first; the database rows then go in as a single transaction, and the
+        media written by a failed run is removed. The request returns when the
+        import is done, which for a very large package can take minutes, so
+        a reverse proxy in front must allow that (see `docs/import-export.md`).
+        Tokens are single use and expire after 30 minutes (or when the server
         restarts). Imports are idempotent: notes already present (same GUID)
         are skipped.
       requestBody:
@@ -661,6 +673,36 @@ paths:
           description: Not authenticated
         '404':
           description: Unknown or expired token
+
+  /api/import/discard:
+    post:
+      tags: [import-export]
+      summary: Discard a previewed import
+      description: |
+        Deletes the upload the server is holding for a preview and
+        invalidates its token, so a large file does not wait out the 30
+        minute expiry. Always succeeds, including for an unknown or already
+        used token.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [importToken]
+              properties:
+                importToken: { type: string }
+      responses:
+        '200':
+          description: Discarded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+        '401':
+          description: Not authenticated
 
   /api/export:
     get:

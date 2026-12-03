@@ -34,6 +34,7 @@ async fn main() -> anyhow::Result<()> {
         tracing::info!("Setup token (first run): {token}");
     }
 
+    srep_import::spawn_janitor();
     let app = build_app(state);
 
     let addr = format!("{}:{}", config.host, config.port);

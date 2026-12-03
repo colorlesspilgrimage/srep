@@ -122,6 +122,18 @@ pub fn redact_database_url(url: &str) -> String {
     }
 }
 
+/// Directory where uploads are spooled to disk between an import preview and
+/// its apply (`SREP_IMPORT_TMP_DIR`; default `<system temp dir>/srep-import`,
+/// which honours `TMPDIR`). Uploads are never held in memory, so this needs
+/// room for up to two files of `SREP_IMPORT_MAX_BYTES` plus the unpacked Anki
+/// collection database while an import is read.
+pub fn import_tmp_dir() -> PathBuf {
+    std::env::var_os("SREP_IMPORT_TMP_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("srep-import"))
+}
+
 /// Load configuration from process environment (production defaults match Docker).
 pub fn from_env() -> Result<Config, ConfigError> {
     let db_raw = std::env::var("SREP_DATABASE_URL")

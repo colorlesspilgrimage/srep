@@ -182,12 +182,14 @@ pub fn row_to_media_sqlite(row: &SqliteRow) -> Result<MediaRow> {
 }
 
 pub fn row_to_media_pg(row: &PgRow) -> Result<MediaRow> {
+    // `media.size` is an `integer` column on Postgres; sqlx will not decode an
+    // INT4 straight into an i64 (every media read failed with a type error).
+    let size: i32 = row.try_get("size")?;
     Ok(MediaRow {
         id: row.try_get("id")?,
         sha256: row.try_get("sha256")?,
         mime: row.try_get("mime")?,
-        // media.size is a 32-bit integer column on Postgres: sqlx will not decode it as i64.
-        size: i64::from(row.try_get::<i32, _>("size")?),
+        size: i64::from(size),
         original_name: row.try_get("original_name")?,
     })
 }

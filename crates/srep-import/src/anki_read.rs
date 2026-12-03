@@ -10,8 +10,9 @@
 //! from interval and ease.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{Cursor, Read};
-use std::sync::Arc;
+use std::fs::File;
+use std::io::{BufReader, BufWriter, Cursor, Read, Write};
+use std::path::Path;
 
 use anyhow::{anyhow, bail, Context, Result};
 use regex::{Captures, Regex};
@@ -85,6 +86,28 @@ pub struct Parsed {
     pub media: ApkgMedia,
     pub warnings: Vec<Warning>,
     pub schema: &'static str,
+}
+
+/// Stream a (possibly zstd-compressed) zip entry into `out`, failing with
+/// `archive_entry_too_large` past `limit` decompressed bytes. Used for the
+/// collection database, which can be far larger than one media file, so it
+/// goes to disk instead of into memory.
+fn copy_maybe_zstd<R: Read, W: Write>(r: R, zstd: bool, limit: u64, out: &mut W) -> Result<u64> {
+    let copy = |r: &mut dyn Read, out: &mut W| -> Result<u64> {
+        let n = std::io::copy(&mut r.take(limit.saturating_add(1)), out)?;
+        if n > limit {
+            bail!("archive_entry_too_large");
+        }
+        Ok(n)
+    };
+    if zstd {
+        let mut dec =
+            ruzstd::decoding::StreamingDecoder::new(r).map_err(|e| anyhow!("zstd error: {e}"))?;
+        copy(&mut dec, out)
+    } else {
+        let mut r = r;
+        copy(&mut r, out)
+    }
 }
 
 fn read_maybe_zstd<R: Read>(r: R, zstd: bool, limit: u64) -> Result<Vec<u8>> {
@@ -287,8 +310,10 @@ fn html_unescape(s: &str) -> String {
         .replace("&gt;", ">")
 }
 
-pub async fn parse(bytes: Arc<[u8]>, limits: Limits, now_ms: i64) -> Result<Parsed> {
-    let mut archive = ZipArchive::new(Cursor::new(bytes)).context("not a zip archive")?;
+/// Read an `.apkg` from the spooled upload at `file`. Scratch space for the
+/// unpacked collection database goes under `tmp_dir`.
+pub async fn parse(file: File, limits: Limits, tmp_dir: &Path, now_ms: i64) -> Result<Parsed> {
+    let mut archive = ZipArchive::new(BufReader::new(file)).context("not a zip archive")?;
     let mut warnings: Vec<Warning> = Vec::new();
 
     // Package version: protobuf `meta` {1: version}. 3 = latest (zstd).
@@ -310,19 +335,27 @@ pub async fn parse(bytes: Arc<[u8]>, limits: Limits, now_ms: i64) -> Result<Pars
     } else {
         bail!("unknown_format");
     };
-    let db_bytes = {
+    std::fs::create_dir_all(tmp_dir)?;
+    let dir = tempfile::Builder::new()
+        .prefix("anki-")
+        .tempdir_in(tmp_dir)?;
+    let db_path = dir.path().join("collection.sqlite");
+    crate::blocking(|| -> Result<()> {
         let entry = archive.by_name(entry_name)?;
-        read_maybe_zstd(entry, zstd_db, limits.entry).context("reading collection")?
-    };
-    if db_bytes.len() < 16 || &db_bytes[..15] != b"SQLite format 3" {
+        let mut out = BufWriter::new(File::create(&db_path)?);
+        copy_maybe_zstd(entry, zstd_db, limits.entry, &mut out).context("reading collection")?;
+        out.flush()?;
+        Ok(())
+    })?;
+    let mut header = [0u8; 15];
+    let has_header = File::open(&db_path)
+        .and_then(|mut f| f.read_exact(&mut header))
+        .is_ok();
+    if !has_header || &header != b"SQLite format 3" {
         bail!("invalid_collection");
     }
 
     // ---- read the Anki sqlite -----------------------------------------------------
-    let dir = tempfile::tempdir()?;
-    let db_path = dir.path().join("collection.sqlite");
-    std::fs::write(&db_path, &db_bytes)?;
-    drop(db_bytes);
     let opts = SqliteConnectOptions::new()
         .filename(&db_path)
         .create_if_missing(false);
@@ -813,7 +846,7 @@ pub async fn parse(bytes: Arc<[u8]>, limits: Limits, now_ms: i64) -> Result<Pars
     let mut media_index: HashMap<String, (String, bool)> = HashMap::new();
     let mut name_to_sha: HashMap<String, String> = HashMap::new();
     let mut skipped_media = 0u32;
-    {
+    crate::blocking(|| {
         let mut sorted: Vec<(&String, &String)> = names.iter().collect();
         sorted.sort();
         for (fname, entry_name) in sorted {
@@ -846,7 +879,7 @@ pub async fn parse(bytes: Arc<[u8]>, limits: Limits, now_ms: i64) -> Result<Pars
                 });
             }
         }
-    }
+    });
     if skipped_media > 0 {
         warnings.push(Warning::new(
             "media_skipped",

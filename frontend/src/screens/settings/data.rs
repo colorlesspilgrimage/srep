@@ -538,6 +538,19 @@ fn start_preview(s: ImportSignals) {
     });
 }
 
+/// Drop the preview and tell the server to delete the upload it is holding.
+/// The server also deletes it after 30 minutes, so a failure here is harmless.
+fn discard_preview(phase: RwSignal<Phase>, token: String) {
+    phase.set(Phase::Idle);
+    spawn_local(async move {
+        let _ = api::post_json_csrf::<serde_json::Value, _>(
+            "/api/import/discard",
+            &json!({ "importToken": token }),
+        )
+        .await;
+    });
+}
+
 fn apply_import(s: ImportSignals, token: String) {
     let file = s.picked.get_untracked().map(|f| f.name).unwrap_or_default();
     s.phase.set(Phase::Applying);
@@ -670,7 +683,7 @@ fn ImportSection(decks: RwSignal<Vec<DeckOption>>, decks_failed: RwSignal<bool>)
                     </p>
                     {(size > LARGE_FILE_BYTES).then(|| view! {
                         <p class="tui-dim">
-                            "This is a large file. The server keeps all of it in memory while it previews and for up to 30 minutes afterwards. Keep this tab open until it finishes."
+                            "This is a large file. The server spools it to disk while it previews and keeps it for up to 30 minutes so “Import now” does not upload it again, then deletes it. Keep this tab open until it finishes."
                         </p>
                     })}
                 }
@@ -796,6 +809,7 @@ fn ImportSection(decks: RwSignal<Vec<DeckOption>>, decks_failed: RwSignal<bool>)
                     let counts = report.would_import.clone();
                     let nothing = counts.total() == 0;
                     let token = report.import_token.clone();
+                    let discard_token = report.import_token.clone();
                     let conflicts = report.conflicts.iter().map(|c| (c.count, c.message.clone())).collect();
                     let warnings = report.warnings.iter().map(|w| (w.count, w.message.clone())).collect();
                     view! {
@@ -831,7 +845,7 @@ fn ImportSection(decks: RwSignal<Vec<DeckOption>>, decks_failed: RwSignal<bool>)
                             >
                                 "Import now"
                             </button>
-                            <button type="button" class="browse-btn" on:click=move |_| phase.set(Phase::Idle)>
+                            <button type="button" class="browse-btn" on:click=move |_| discard_preview(phase, discard_token.clone())>
                                 "Discard preview"
                             </button>
                         </div>
