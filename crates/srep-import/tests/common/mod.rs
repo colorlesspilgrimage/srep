@@ -72,6 +72,9 @@ pub async fn setup(import_max_bytes: u64) -> Env {
             path: dir.path().join("test.db"),
         }
     };
+    // Uploads are spooled here. Tests that use `setup` hold `LOCK`, so the
+    // process-wide variable always points at the running test's directory.
+    std::env::set_var("SREP_IMPORT_TMP_DIR", dir.path().join("import-tmp"));
     let migrations = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(if postgres {
         "../../migrations/postgres"
     } else {

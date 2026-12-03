@@ -276,28 +276,125 @@ pub async fn apply_collection(
     media: &mut dyn MediaSource,
     opts: ApplyOptions,
 ) -> Result<ApplyStats> {
-    let mut tx = AnyTx::begin(pool, false).await?;
-    match apply_inner(&mut tx, media_dir, col, media, opts).await {
-        Ok(stats) => {
-            if opts.dry_run {
-                tx.rollback().await?;
-            } else {
-                tx.commit().await?;
+    // Media is read, verified and written before the transaction opens: that
+    // is most of the work in a large import, and holding the write lock
+    // (SQLite allows one writer) for all of it would stall every other write.
+    let staged = stage_media(media_dir, &col.media, media, opts).await?;
+    let result = async {
+        let mut tx = AnyTx::begin(pool, false).await?;
+        match apply_inner(&mut tx, col, &staged, opts).await {
+            Ok(stats) => {
+                if opts.dry_run {
+                    tx.rollback().await?;
+                } else {
+                    tx.commit().await?;
+                }
+                Ok(stats)
             }
-            Ok(stats)
-        }
-        Err(e) => {
-            let _ = tx.rollback().await;
-            Err(e)
+            Err(e) => {
+                let _ = tx.rollback().await;
+                Err(e)
+            }
         }
     }
+    .await;
+    if result.is_err() {
+        // The import did not happen, so do not leave the files it just wrote.
+        for sha in &staged.created {
+            let _ = tokio::fs::remove_file(media_path(media_dir, sha)).await;
+        }
+    }
+    result
+}
+
+fn media_path(dir: &std::path::Path, sha: &str) -> std::path::PathBuf {
+    dir.join(&sha[..2]).join(sha)
+}
+
+/// Media that passed verification: its row, sniffed type and size.
+struct StagedMedia<'a> {
+    row: &'a MediaRow,
+    mime: &'static str,
+    size: i64,
+}
+
+struct Staged<'a> {
+    ok: Vec<StagedMedia<'a>>,
+    skipped: u32,
+    /// Hashes of files this run wrote (they did not exist before).
+    created: Vec<String>,
+}
+
+async fn stage_media<'a>(
+    media_dir: &std::path::Path,
+    rows: &'a [MediaRow],
+    source: &mut dyn MediaSource,
+    opts: ApplyOptions,
+) -> Result<Staged<'a>> {
+    let mut staged = Staged {
+        ok: Vec::with_capacity(rows.len()),
+        skipped: 0,
+        created: Vec::new(),
+    };
+    let result = async {
+        for m in rows {
+            let Some((bytes, mime)) = crate::blocking(|| load_verified(source, m, opts)) else {
+                staged.skipped += 1;
+                continue;
+            };
+            if !opts.dry_run {
+                let existed = tokio::fs::try_exists(media_path(media_dir, &m.sha256))
+                    .await
+                    .unwrap_or(false);
+                srep_domain::media_fs::write_media(media_dir, &m.sha256, &bytes).await?;
+                if !existed {
+                    staged.created.push(m.sha256.clone());
+                }
+            }
+            staged.ok.push(StagedMedia {
+                row: m,
+                mime,
+                size: bytes.len() as i64,
+            });
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    if let Err(e) = result {
+        for sha in &staged.created {
+            let _ = tokio::fs::remove_file(media_path(media_dir, sha)).await;
+        }
+        return Err(e);
+    }
+    Ok(staged)
+}
+
+/// The media bytes and sniffed type, or `None` when the item is skipped (bad
+/// hash, unreadable, unsupported type).
+fn load_verified(
+    source: &mut dyn MediaSource,
+    m: &MediaRow,
+    opts: ApplyOptions,
+) -> Option<(Vec<u8>, &'static str)> {
+    use sha2::{Digest, Sha256};
+    if !srep_domain::core::media_rules::is_sha256_hex(&m.sha256) {
+        return None;
+    }
+    let bytes = source.load(m).ok()?;
+    if hex::encode(Sha256::digest(&bytes)) != m.sha256 {
+        return None;
+    }
+    let mime = crate::mime::sniff(&bytes)?;
+    if mime == "image/svg+xml" && !opts.allow_svg {
+        return None;
+    }
+    Some((bytes, mime))
 }
 
 async fn apply_inner(
     tx: &mut AnyTx,
-    media_dir: &std::path::Path,
     col: &Collection,
-    media: &mut dyn MediaSource,
+    staged: &Staged<'_>,
     opts: ApplyOptions,
 ) -> Result<ApplyStats> {
     let mut stats = ApplyStats::default();
@@ -529,16 +626,24 @@ async fn apply_inner(
     }
 
     // ---- media ---------------------------------------------------------------
-    let mut media_ok: HashSet<String> = HashSet::new();
-    for m in &col.media {
-        match import_media(tx, media_dir, m, media, opts).await? {
-            true => {
-                media_ok.insert(m.sha256.clone());
-                stats.media += 1;
-            }
-            false => stats.skipped_media += 1,
-        }
+    for m in &staged.ok {
+        tx.exec(
+            "INSERT INTO media (id, sha256, mime, size, original_name) VALUES (?,?,?,?,?) \
+             ON CONFLICT (sha256) DO NOTHING",
+            &[
+                Val::text(new_id()),
+                Val::text(&m.row.sha256),
+                Val::text(m.mime),
+                Val::Int(m.size),
+                Val::text(srep_domain::core::media_rules::sanitize_original_name(
+                    &m.row.original_name,
+                )),
+            ],
+        )
+        .await?;
+        stats.media += 1;
     }
+    stats.skipped_media += staged.skipped;
 
     // ---- notes, tags, cards ---------------------------------------------------
     let guid_rows = tx.fetch("SELECT guid, id FROM note", &[]).await?;
@@ -708,50 +813,6 @@ async fn apply_inner(
         }
     }
     Ok(stats)
-}
-
-/// Returns `Ok(false)` when the media item is skipped (unsupported type or bad hash).
-async fn import_media(
-    tx: &mut AnyTx,
-    media_dir: &std::path::Path,
-    m: &MediaRow,
-    source: &mut dyn MediaSource,
-    opts: ApplyOptions,
-) -> Result<bool> {
-    use sha2::{Digest, Sha256};
-    if !srep_domain::core::media_rules::is_sha256_hex(&m.sha256) {
-        return Ok(false);
-    }
-    let Ok(bytes) = source.load(m) else {
-        return Ok(false);
-    };
-    if hex::encode(Sha256::digest(&bytes)) != m.sha256 {
-        return Ok(false);
-    }
-    let Some(mime) = crate::mime::sniff(&bytes) else {
-        return Ok(false);
-    };
-    if mime == "image/svg+xml" && !opts.allow_svg {
-        return Ok(false);
-    }
-    if !opts.dry_run {
-        srep_domain::media_fs::write_media(media_dir, &m.sha256, &bytes).await?;
-    }
-    tx.exec(
-        "INSERT INTO media (id, sha256, mime, size, original_name) VALUES (?,?,?,?,?) \
-         ON CONFLICT (sha256) DO NOTHING",
-        &[
-            Val::text(new_id()),
-            Val::text(&m.sha256),
-            Val::text(mime),
-            Val::Int(bytes.len() as i64),
-            Val::text(srep_domain::core::media_rules::sanitize_original_name(
-                &m.original_name,
-            )),
-        ],
-    )
-    .await?;
-    Ok(true)
 }
 
 /// Pretty-print helper for presets used by importers.

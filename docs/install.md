@@ -38,6 +38,22 @@ The `srep` CLI (`cargo build -p srep-cli`) provides `reset-auth`, `backup`, and 
 
 Terminate TLS with Caddy, nginx, or Traefik in front of port 3000. Set `SREP_ORIGIN` to the public HTTPS origin.
 
+### Large imports behind a proxy
+
+Importing a big Anki package or srep archive (up to `SREP_IMPORT_MAX_BYTES`, 200 MiB by default) uploads the file in one request and then waits for the server to read it, which can take a minute or more. Proxy defaults are tuned for small requests and will cut this off, so raise them for srep's host:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:3000;
+    client_max_body_size 256m;      # nginx default is 1m
+    proxy_request_buffering off;    # stream the upload instead of spooling it to nginx's disk first
+    proxy_read_timeout 900s;        # default 60s; applies while the import runs
+    proxy_send_timeout 900s;
+}
+```
+
+Caddy (`reverse_proxy`) sets no body limit or response timeout unless you add one. A CDN in front may also cap request bodies (100 MB on some plans), which is a reason to import through the server's own address. See [import-export.md](import-export.md#large-imports) for what a large import needs from the server.
+
 ## Upgrade from v1
 
 See [v2-upgrade.md](v2-upgrade.md). Back up first (`srep backup --out backup.zip`), pull the new image or rebuild, restart — migrations run on boot.

@@ -3,6 +3,7 @@ mod common;
 use std::io::Write;
 
 use axum::http::{Method, StatusCode};
+use axum::Router;
 use common::*;
 use serde_json::json;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -552,6 +553,246 @@ async fn csv_import_maps_columns_skips_duplicates_and_round_trips_export() {
     let r = get(&router, "/api/export?format=text").await;
     let body = String::from_utf8(r.body).unwrap();
     assert!(body.contains("two<br>lines"), "{body}");
+}
+
+// --------------------------------------------------------------------------
+// Uploads are spooled to disk, not held in memory
+// --------------------------------------------------------------------------
+
+fn spooled(env: &Env) -> Vec<std::path::PathBuf> {
+    match std::fs::read_dir(env.dir.path().join("import-tmp")) {
+        Ok(rd) => rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with("upload-"))
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+const SPOOL_CSV: &[u8] = b"Front,Back,Deck\nq1,a1,Spool\n";
+const SPOOL_URI: &str = "/api/import/dry-run?format=csv&header=true";
+
+#[tokio::test]
+async fn oversized_upload_is_refused_and_leaves_no_spool_file() {
+    let _g = LOCK.lock().await;
+    let env = setup(1024).await;
+    let router = app(&env.state);
+
+    // No Content-Length (as a chunked upload): refused once the limit is crossed.
+    let r = post_bytes(&router, "/api/import/dry-run", vec![b'a'; 5000]).await;
+    assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(r.json()["error"], "payload_too_large");
+    assert!(spooled(&env).is_empty(), "{:?}", spooled(&env));
+
+    // A declared length over the limit is refused before reading anything.
+    let resp = tower::ServiceExt::oneshot(
+        router.clone(),
+        axum::http::Request::builder()
+            .method(Method::POST)
+            .uri("/api/import/dry-run")
+            .header("content-length", "999999999")
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(spooled(&env).is_empty());
+}
+
+#[tokio::test]
+async fn preview_is_spooled_once_then_apply_and_discard_delete_it() {
+    let _g = LOCK.lock().await;
+    let env = setup(50 * 1024 * 1024).await;
+    let router = app(&env.state);
+    let dry = |router: Router| async move {
+        call(
+            &router,
+            Method::POST,
+            SPOOL_URI,
+            Some("text/csv"),
+            SPOOL_CSV.to_vec(),
+            false,
+        )
+        .await
+    };
+    let r = dry(router.clone()).await;
+    assert_eq!(
+        r.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    let discarded = r.json()["report"]["importToken"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // Exactly one copy of the upload sits on disk between preview and apply.
+    assert_eq!(spooled(&env).len(), 1);
+
+    // Discarding deletes it at once; the token is then unusable.
+    let r = call(
+        &router,
+        Method::POST,
+        "/api/import/discard",
+        Some("application/json"),
+        serde_json::to_vec(&json!({ "importToken": discarded })).unwrap(),
+        false,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(spooled(&env).is_empty());
+    assert_eq!(
+        apply(&router, &discarded).await.status,
+        StatusCode::NOT_FOUND
+    );
+
+    // Apply removes it too.
+    let r = dry(router.clone()).await;
+    let token = r.json()["report"]["importToken"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(spooled(&env).len(), 1);
+    let applied = apply(&router, &token).await;
+    assert_eq!(applied.status, StatusCode::OK);
+    assert!(spooled(&env).is_empty());
+    assert_eq!(count(&env.pool, "note").await, 1);
+
+    // Discard needs a session like the rest of the import API.
+    let r = call(
+        &router,
+        Method::POST,
+        "/api/import/discard",
+        Some("application/json"),
+        serde_json::to_vec(&json!({ "importToken": token })).unwrap(),
+        true,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+}
+
+/// The built-in preset and note types are created lazily by the library
+/// screens, so an import can be the first thing a new server sees.
+#[tokio::test]
+async fn import_works_before_anything_has_seeded_the_built_ins() {
+    let _g = LOCK.lock().await;
+    let env = setup(50 * 1024 * 1024).await;
+    let router = app(&env.state);
+    for sql in [
+        "DELETE FROM card_template",
+        "DELETE FROM note_type",
+        "DELETE FROM deck_preset",
+    ] {
+        let mut tx = srep_import::sql::AnyTx::begin(&env.pool, false)
+            .await
+            .unwrap();
+        tx.exec(sql, &[]).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+    assert_eq!(count(&env.pool, "deck_preset").await, 0);
+
+    // An Anki package puts its decks on the default preset...
+    let dry = post_bytes(&router, "/api/import/dry-run", build_apkg().await).await;
+    assert_eq!(
+        dry.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&dry.body)
+    );
+    let token = dry.json()["report"]["importToken"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let applied = apply(&router, &token).await;
+    assert_eq!(
+        applied.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&applied.body)
+    );
+    assert_eq!(count(&env.pool, "note").await, 2);
+
+    // ...and a CSV needs the Basic note type.
+    let r = call(
+        &router,
+        Method::POST,
+        SPOOL_URI,
+        Some("text/csv"),
+        SPOOL_CSV.to_vec(),
+        false,
+    )
+    .await;
+    assert_eq!(
+        r.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+}
+
+/// A crash or kill can leave spool files behind; the next start removes the
+/// old ones and leaves recent ones (a running import's) alone.
+#[tokio::test]
+async fn stale_spool_files_are_swept_on_start() {
+    let _g = LOCK.lock().await;
+    let env = setup(1024).await;
+    let dir = env.dir.path().join("import-tmp");
+    std::fs::create_dir_all(dir.join("anki-left-over")).unwrap();
+    std::fs::write(dir.join("anki-left-over").join("collection.sqlite"), b"x").unwrap();
+    std::fs::write(dir.join("upload-left-over"), b"x").unwrap();
+
+    srep_import::sweep_stale_files(std::time::Duration::from_secs(3600));
+    assert!(dir.join("upload-left-over").exists(), "recent files stay");
+
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    srep_import::sweep_stale_files(std::time::Duration::from_millis(1));
+    assert!(!dir.join("upload-left-over").exists());
+    assert!(!dir.join("anki-left-over").exists());
+}
+
+/// The blocking zip and hash work runs through `block_in_place` on the
+/// multi-thread runtime the server uses; the other tests use the
+/// current-thread runtime, so cover that path too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn apkg_imports_on_the_multi_thread_runtime() {
+    let _g = LOCK.lock().await;
+    let env = setup(50 * 1024 * 1024).await;
+    let router = app(&env.state);
+    let dry = post_bytes(&router, "/api/import/dry-run", build_apkg().await).await;
+    assert_eq!(
+        dry.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&dry.body)
+    );
+    let token = dry.json()["report"]["importToken"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let applied = apply(&router, &token).await;
+    assert_eq!(applied.status, StatusCode::OK);
+    assert_eq!(applied.json()["imported"]["media"], 2);
+    assert_eq!(count(&env.pool, "media").await, 2);
+    assert!(spooled(&env).is_empty());
+
+    // Imported media can be looked up again (served), on Postgres too, where
+    // `media.size` is a 32-bit column.
+    let col = read_collection(&env.pool, None).await.unwrap();
+    let store = srep_domain::store::DomainStore::new(&env.pool);
+    for m in &col.media {
+        let row = store
+            .get_media_by_sha(&m.sha256)
+            .await
+            .unwrap()
+            .expect("imported media row");
+        assert_eq!(row.size, m.size);
+        assert_eq!(row.mime, m.mime);
+    }
 }
 
 fn uuid_like() -> &'static str {

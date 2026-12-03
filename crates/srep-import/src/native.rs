@@ -8,9 +8,9 @@
 //! ```
 
 use std::collections::HashSet;
-use std::io::{Cursor, Read, Write};
+use std::fs::File;
+use std::io::{BufReader, Read, Write};
 use std::path::Path;
-use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Serialize;
@@ -21,7 +21,8 @@ use zip::{ZipArchive, ZipWriter};
 use crate::collection::{Collection, MediaSource, NoteEntry, ReviewEntry};
 use srep_domain::types::MediaRow;
 
-pub type Zip = ZipArchive<Cursor<Arc<[u8]>>>;
+/// An archive read straight from the spooled upload on disk.
+pub type Zip = ZipArchive<BufReader<File>>;
 
 pub const FORMAT: &str = "srep-native";
 pub const VERSION: u32 = 1;
@@ -132,8 +133,9 @@ pub struct Parsed {
     pub missing_media: Vec<String>,
 }
 
-pub fn parse(bytes: Arc<[u8]>, entry_limit: u64) -> Result<Parsed> {
-    let mut archive = ZipArchive::new(Cursor::new(bytes)).context("not a zip archive")?;
+/// `entry_limit` caps each JSON table; `media_limit` caps each media file.
+pub fn parse(file: File, entry_limit: u64, media_limit: u64) -> Result<Parsed> {
+    let mut archive = ZipArchive::new(BufReader::new(file)).context("not a zip archive")?;
     let manifest: serde_json::Value = {
         let entry = archive
             .by_name("manifest.json")
@@ -184,7 +186,7 @@ pub fn parse(bytes: Arc<[u8]>, entry_limit: u64) -> Result<Parsed> {
         collection,
         media: ZipMedia {
             archive,
-            limit: entry_limit,
+            limit: media_limit,
         },
         missing_media,
     })
