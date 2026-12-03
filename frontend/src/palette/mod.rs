@@ -440,23 +440,13 @@ fn PaletteDialog(handle: PaletteHandle) -> impl IntoView {
         match action {
             Action::Go(url) => {
                 let go = navigate.get_value();
-                let here = location.pathname.get_untracked();
                 // Navigating replaces the page this dialog lives in, so wait
                 // until the click/key event that ran the command has finished.
+                // Study and Browse both react to a new query on their own
+                // screen, so the same path needs no full page load.
                 handle.close();
                 set_timeout(
-                    move || {
-                        if commands::path_of(&url) == here && here != "/browse" {
-                            // Study reads its URL query once on mount, so a full
-                            // load is the reliable way to apply a new one on the
-                            // same screen. Browse reacts to `?q=` changes itself.
-                            if let Some(window) = web_sys::window() {
-                                let _ = window.location().set_href(&url);
-                            }
-                        } else {
-                            go(&url, Default::default());
-                        }
-                    },
+                    move || go(&url, Default::default()),
                     std::time::Duration::ZERO,
                 );
             }

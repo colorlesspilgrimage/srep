@@ -206,11 +206,6 @@ pub fn percent_encode(text: &str) -> String {
     out
 }
 
-/// The path part of an app URL ("/study?deck=x" gives "/study").
-pub fn path_of(url: &str) -> &str {
-    url.split(['?', '#']).next().unwrap_or(url)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,12 +337,5 @@ mod tests {
     #[test]
     fn percent_encode_handles_multibyte_text() {
         assert_eq!(percent_encode("犬 a"), "%E7%8A%AC%20a");
-    }
-
-    #[test]
-    fn path_of_drops_query_and_fragment() {
-        assert_eq!(path_of("/study?deck=x"), "/study");
-        assert_eq!(path_of("/browse#a"), "/browse");
-        assert_eq!(path_of("/"), "/");
     }
 }
