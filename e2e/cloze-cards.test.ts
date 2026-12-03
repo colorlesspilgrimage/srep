@@ -9,8 +9,8 @@ import {
 } from './support/study-screen';
 
 /**
- * KNOWN v2 BUG - this spec fails today and is deliberately NOT in the CI
- * testMatch (see playwright.config.ts). It pins the cloze behaviour v1 had and
+ * KNOWN v2 BUG - this spec fails today and is deliberately excluded from CI
+ * (KNOWN_BUGS in playwright.config.ts). It pins the cloze behaviour v1 had and
  * the domain rewrite dropped:
  *
  *  1. `desired_cards` (crates/srep-domain/src/core/card_plan.rs) skips every
@@ -20,7 +20,7 @@ import {
  *     `{{Field}}` tokens, so a cloze card (for example one imported from an
  *     .apkg) is served with the literal front `{{cloze:Text}}`.
  *
- * Move this file into the testMatch when both are fixed.
+ * Remove the KNOWN_BUGS entry when both are fixed so the spec gates again.
  */
 
 const CLOZE_ID = '00000000-0000-4000-8000-000000000013';
