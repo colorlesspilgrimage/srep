@@ -21,6 +21,12 @@ use srep_study::types::StudySettings;
 use srep_study::validation::{AnswerBody, SyncItem};
 use uuid::Uuid;
 
+/// Postgres tests share one database, and `study_undo` undoes the most recent
+/// review anywhere in it (tombstones persist across tests too). Tests that
+/// log reviews or undo them therefore run one at a time. SQLite tests each
+/// get their own file, so the lock costs nothing there.
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn item(
     review_id: Uuid,
     card_id: &str,
@@ -89,6 +95,7 @@ async fn receipt_count(
 
 #[tokio::test]
 async fn r17_upload_time_scheduling_ignores_client_occurred_at() -> Result<()> {
+    let _serial = SERIAL.lock().await;
     let (pool, dir) = test_pool().await;
     let state = app_state(&pool, dir.path().join("media"));
     let seed = seed_deck(&pool, 2, 20, 200).await;
@@ -155,6 +162,7 @@ async fn r17_upload_time_scheduling_ignores_client_occurred_at() -> Result<()> {
 
 #[tokio::test]
 async fn r17_arrival_day_quota() -> Result<()> {
+    let _serial = SERIAL.lock().await;
     let (pool, dir) = test_pool().await;
     let state = app_state(&pool, dir.path().join("media"));
     let seed = seed_deck(&pool, 20, 20, 200).await;
@@ -227,6 +235,7 @@ async fn r17_rollover_boundary() {
 
 #[tokio::test]
 async fn r17_undo_tombstone_replay_safe() -> Result<()> {
+    let _serial = SERIAL.lock().await;
     let (pool, dir) = test_pool().await;
     let state = app_state(&pool, dir.path().join("media"));
     let seed = seed_deck(&pool, 1, 20, 200).await;
@@ -246,6 +255,7 @@ async fn r17_undo_tombstone_replay_safe() -> Result<()> {
 
     // Undo the synced review: the log row goes, the tombstone stays, the
     // receipt survives (a retry must return it, not reapply).
+    let since = now_ms();
     let undone = study_undo(&state).await.expect("undo must succeed");
     assert_eq!(
         undone["undone"]["reviewId"].as_str(),
@@ -259,7 +269,7 @@ async fn r17_undo_tombstone_replay_safe() -> Result<()> {
     );
     assert_eq!(card_reps(&pool, &seed.card_ids[0]).await, 0);
 
-    let events = study_undo_events(&state, 0)
+    let events = study_undo_events(&state, since)
         .await
         .expect("undo-events must succeed");
     assert_eq!(
@@ -267,7 +277,7 @@ async fn r17_undo_tombstone_replay_safe() -> Result<()> {
         json!([synced_log_id]),
         "first reconcile must return the tombstone"
     );
-    let replay = study_undo_events(&state, 0)
+    let replay = study_undo_events(&state, since)
         .await
         .expect("undo-events replay must succeed");
     assert_eq!(
@@ -293,6 +303,7 @@ async fn r17_undo_tombstone_replay_safe() -> Result<()> {
 
 #[tokio::test]
 async fn r17_undo_events_since_filters_by_cursor() -> Result<()> {
+    let _serial = SERIAL.lock().await;
     let (pool, dir) = test_pool().await;
     let state = app_state(&pool, dir.path().join("media"));
     let seed = seed_deck(&pool, 2, 20, 200).await;
@@ -321,13 +332,14 @@ async fn r17_undo_events_since_filters_by_cursor() -> Result<()> {
     let second_log = log_id(&response, 0);
 
     // Undo removes the latest review (the second one).
+    let since = now_ms();
     let undone = study_undo(&state).await.expect("undo must succeed");
     assert_eq!(
         undone["undone"]["reviewId"].as_str(),
         Some(second_log.as_str())
     );
 
-    let events = study_undo_events(&state, 0)
+    let events = study_undo_events(&state, since)
         .await
         .expect("undo-events must succeed");
     assert_eq!(
@@ -351,6 +363,7 @@ async fn r17_undo_events_since_filters_by_cursor() -> Result<()> {
 
 #[tokio::test]
 async fn r17_online_answer_and_sync_share_write_lock() -> Result<()> {
+    let _serial = SERIAL.lock().await;
     // The online answer path had the same SQLITE_BUSY_SNAPSHOT collision
     // the R13 merger fixed for sync (answer has no retry loop, so without
     // the shared process-wide mutex concurrent answers fail). 16
