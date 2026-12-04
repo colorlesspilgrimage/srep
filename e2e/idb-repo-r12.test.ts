@@ -70,13 +70,14 @@ type RawMutation =
   | { kind: 'dropCardId'; seq: number }
   | { kind: 'corruptPackHash'; packId: string };
 
-// Mutates the closed repository database behind the app's back. The app is served
-// with a CSP that forbids eval, so the mutation is picked by name instead of
-// being passed in as source text.
+// Mutates the closed repository database behind the app's back. It opens the
+// database at whatever version the app created, so schema bumps do not break it.
+// The app is served with a CSP that forbids eval, so the mutation is picked by
+// name instead of being passed in as source text.
 async function rawIdb(page: Page, mutation: RawMutation): Promise<void> {
   await page.evaluate((m) => {
     return new Promise<boolean>((resolve, reject) => {
-      const req = indexedDB.open('srep-client', 1);
+      const req = indexedDB.open('srep-client');
 
       req.onsuccess = () => {
         const db = req.result;
