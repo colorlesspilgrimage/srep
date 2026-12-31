@@ -15,6 +15,7 @@ concurrency:
 jobs:
   rust:
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     strategy:
       matrix:
         database: [sqlite, postgres]
@@ -35,6 +36,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev
+      # Both matrix legs build the same crates; a shared key lets the second
+      # leg reuse the first one's target dir, so clippy/test/release builds
+      # skip recompiling dependencies on cache hits.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: srep-rust
+          cache-all-crates: true
+      - name: Cache wasm-bindgen-cli
+        id: wasm-bindgen-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: wasm-bindgen-cli-0.2.130
       - run: rustup show
       - run: rustc --version --verbose
       - run: cargo fmt --all -- --check
@@ -45,7 +59,9 @@ jobs:
           SREP_DATABASE_URL: ${{ matrix.database == 'postgres' && 'postgres://srep:srep@127.0.0.1:5432/srep' || 'sqlite:/tmp/srep-rust-ci.db' }}
       - run: |
           rustup target add wasm32-unknown-unknown
-          cargo install wasm-bindgen-cli --version 0.2.130 --locked
+          if [ "${{ steps.wasm-bindgen-cache.outputs.cache-hit }}" != "true" ]; then
+            cargo install wasm-bindgen-cli --version 0.2.130 --locked
+          fi
           PROFILE=release ./scripts/build-wasm.sh
       - run: cargo build --release -p srep-server -p srep-cli
       - run: node scripts/rust-api-authz-sweep.mjs
